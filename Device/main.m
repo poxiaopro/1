@@ -5,6 +5,7 @@ typedef void (^Answer)(id,NSString*);
 @property(nonatomic,strong) WKWebView *browser;
 @property(nonatomic,strong) NSURLSession *session;
 @property(nonatomic,strong) NSURLSessionDataTask *task;
+@property(nonatomic,copy) NSString *taskId;
 @property(nonatomic,copy) NSString *file;
 @property(nonatomic) BOOL initial;
 @property(nonatomic) BOOL light;
@@ -51,8 +52,13 @@ static NSString *Read(NSString *path) {
     NSString *html = Read([[NSBundle mainBundle] pathForResource:@"studio" ofType:@"html"]);
     [self.browser loadHTMLString:html baseURL:nil];
 }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView*)web {
+- (void)cancelTask {
     [self.task cancel];
+    self.task = nil;
+    self.taskId = nil;
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView*)web {
+    [self cancelTask];
     [self openStudio];
 }
 - (void)webView:(WKWebView*)web decidePolicyForNavigationAction:(WKNavigationAction*)action decisionHandler:(void(^)(WKNavigationActionPolicy))handler {
@@ -185,7 +191,11 @@ static NSString *Read(NSString *path) {
         else reply(nil,@"文件过大或无法读取，请先在「文件」中备份并移出 index.html。");
         return;
     }
-    if ([op isEqualToString:@"cancel"]) { [self.task cancel]; reply(@"ok",nil);return; }
+    NSString *requestId = Text(args[@"requestId"]);
+    if ([op isEqualToString:@"cancel"]) {
+        if (!args[@"requestId"] || (requestId.length && [self.taskId isEqualToString:requestId])) [self cancelTask];
+        reply(@"ok",nil);return;
+    }
     if (![op isEqualToString:@"ask"] || self.task) {reply(nil,@"请求不可用");return;}
     NSURL *url = [NSURL URLWithString:Text(args[@"address"])];
     NSString *key = Text(args[@"key"]);
@@ -198,15 +208,24 @@ static NSString *Read(NSString *path) {
         !key.length || key.length > 4096 || !body.length || body.length > 3000000) {
         reply(nil,@"请检查网关地址、密钥和请求大小");return;
     }
+    for (NSUInteger i = 0; i < key.length; i++) {
+        unsigned short ch = [key characterAtIndex:i];
+        if (ch < 0x21 || ch > 0x7E) {reply(nil,@"密钥含空白或非法字符。");return;}
+    }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.timeoutInterval = 120;
     req.HTTPMethod = @"POST";
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [req setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
     req.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
-    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    __block NSURLSessionDataTask *task = nil;
+    task = [self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [[NSOperationQueue mainQueue] addOperationWithBlock:^{
-            self.task = nil;
+            if (self.task == task) {
+                self.task = nil;
+                self.taskId = nil;
+            }
+            task = nil;
             NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse*)response statusCode] : 0;
             if (error || !status) {reply(nil,@"连接失败。请检查网关地址、端口、网络和 iOS 本地网络权限。");return;}
             if (status >= 300 && status < 400) {reply(nil,@"网关要求跳转。为避免转发密钥，请直接填写最终接口地址。");return;}
@@ -218,6 +237,7 @@ static NSString *Read(NSString *path) {
             if (result) reply(result,nil); else reply(nil,@"响应格式错误");
         }];
     }];
+    self.taskId = requestId;
     self.task = task;
     [task resume];
 }

@@ -132,7 +132,7 @@ test('Agent 第五个工具只读诊断，第二轮收到完整 JSON，总结与
   const output=await agent(input)
   assert.equal(requests.length,2)
   const {tools,messages}=requests[0]
-  assert.equal(tools.length,5)
+  assert.equal(tools.length,7)
   assert.equal(tools[4].function.name,'diagnose_project')
   assert.deepEqual(tools[4].function.parameters.required,[])
   assert.match(messages[0].content,/diagnose_project/)

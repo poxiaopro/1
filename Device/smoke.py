@@ -1,17 +1,25 @@
 from pathlib import Path
-import plistlib,zipfile,os,json,base64,io
-from playwright.sync_api import sync_playwright,expect
+import plistlib,zipfile,os,json,base64,io,sys
 root='Payload/PocketLab.app/'
-with zipfile.ZipFile('../dist/device/PocketLab-0.3.0-unsigned.ipa') as archive:
+with zipfile.ZipFile('../dist/device/PocketLab-0.4.0-unsigned.ipa') as archive:
     assert archive.testzip() is None
     pl=plistlib.loads(archive.read(root+'Info.plist'))
     assert pl['CFBundleSupportedPlatforms']==['iPhoneOS']
     assert pl['NSAppTransportSecurity']['NSAllowsArbitraryLoads'] and pl['NSLocalNetworkUsageDescription']
-    assert pl['CFBundleShortVersionString']=='0.3.0'
+    assert pl['CFBundleShortVersionString']=='0.4.0'
+    assert pl['CFBundleVersion']=='8'
     exe=root+pl['CFBundleExecutable']
     assert archive.getinfo(exe).external_attr >> 16 & 0o111
     assert archive.read(exe)[:8]==bytes.fromhex('cffaedfe0c000001')
     ui=archive.read(root+'studio.html').decode()
+    assert 'v0.4.0</small>' in ui
+    head=ui.split('</head>',1)[0]
+    assert 'Content-Security-Policy' in head and "'unsafe-eval'" not in head
+if sys.argv[1:]==['--archive-only']:
+    print('PASS: archive, version 0.4.0 (8), arm64, main page CSP')
+    sys.exit(0)
+
+from playwright.sync_api import sync_playwright,expect
 def shot(name):
     if os.getenv('SHOTS'):p.screenshot(path=os.getenv('SHOTS')+'/'+name+'.png')
 with sync_playwright() as pw:

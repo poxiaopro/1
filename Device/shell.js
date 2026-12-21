@@ -2,6 +2,7 @@ import {Bash,InMemoryFs} from 'just-bash/browser'
 import {Buffer} from 'buffer'
 import * as git from 'isomorphic-git'
 import {createPatch} from 'diff'
+import {validPath,validRepoPath} from './paths.js'
 globalThis.Buffer=Buffer
 // Map a fresh virtual working directory onto the Git filesystem API.
 // The Git database lives separately from the shell filesystem and the model's file context.
@@ -27,10 +28,22 @@ function adapter(disk){
   unlink:wrap(p=>disk.rm(p)),readlink:wrap(p=>disk.readlink(p)),symlink:wrap(()=>{throw Error('不支持链接')})
  }}
 }
-const asTree=files=>Object.fromEntries(Object.entries(files).map(([k,v])=>[root+'/'+k,v]))
+const repoLimit=4000000
+function safeCwd(path){
+ return typeof path==='string'&&(path===root||path.startsWith(root+'/'))&&!path.includes('..')&&!/[\\\0]/.test(path)?path:root
+}
+const asTree=files=>Object.fromEntries(Object.entries(files).map(([k,v])=>[root+'/'+validPath(k),v]))
 async function gitOp(files,repo,args){
  const disk=new InMemoryFs(asTree(files))
- for(const [k,v] of Object.entries(repo))disk.writeFileSync(root+'/.git/'+k,Buffer.from(v,'base64'))
+ let total=0
+ for(const [k,v] of Object.entries(repo)){
+  validRepoPath(k)
+  if(typeof v!=='string'||v.length>4*Math.ceil((repoLimit-total)/3))throw Error('仓库过大或数据无效')
+  const bytes=Buffer.from(v,'base64')
+  total+=bytes.length
+  if(total>repoLimit)throw Error('仓库过大')
+  disk.writeFileSync(root+'/.git/'+k,bytes)
+ }
  const opts={fs:adapter(disk),dir:root}
  const [cmd,...rest]=args
  if(!repo.HEAD&&cmd!=='init')throw Error('请先运行 git init')
@@ -72,26 +85,31 @@ async function gitOp(files,repo,args){
   }
   out=out||'无差异'
  }else throw Error('本地支持 git init / status / add / commit -m / diff / log')
- const next={}
- for(const p of disk.getAllPaths())if(p.startsWith(root+'/.git/')&&(await disk.stat(p)).isFile)
-  next[p.slice((root+'/.git/').length)]=Buffer.from(await disk.readFileBuffer(p)).toString('base64')
+ const next=Object.create(null)
+ total=0
+ for(const p of disk.getAllPaths())if(p.startsWith(root+'/.git/')&&(await disk.stat(p)).isFile){
+  const bytes=await disk.readFileBuffer(p)
+  total+=bytes.length
+  if(total>repoLimit)throw Error('仓库过大')
+  next[validRepoPath(p.slice((root+'/.git/').length))]=Buffer.from(bytes).toString('base64')
+ }
  return {repo:next,out}
 }
 async function snapshot(disk){
  const files={}
  for(const p of disk.getAllPaths()){
-  if(!p.startsWith(root+'/'))continue
+  if(!p.startsWith(root+'/')||p.includes('/.git/'))continue
   const st=await disk.lstat(p)
   if(st.isSymbolicLink)throw Error('项目不支持符号链接')
   if(st.isFile){
-   const name=p.slice(root.length+1)
-   if(!/\.(html|css|js|txt|md|json)$/i.test(name))throw Error('不支持项目文件 '+name)
+   const name=validPath(p.slice(root.length+1))
    files[name]=new TextDecoder('utf8',{fatal:true}).decode(await disk.readFileBuffer(p))
   }
  }
  return files
 }
 export async function execute({files,repo={},cmd,cwd=root}){
+ cwd=safeCwd(cwd)
  const disk=new InMemoryFs(asTree(files),{maxTotalBytes:5000000})
  const shell=new Bash({fs:disk,cwd,env:{HOME:root},executionLimits:{maxLoopIterations:5000,maxCommandCount:1000,maxOutputSize:100000},
  customCommands:[{name:'git',execute:async args=>{
@@ -101,8 +119,9 @@ export async function execute({files,repo={},cmd,cwd=root}){
    return {stdout:r.out+'\n',stderr:'',exitCode:0}
   }catch(e){return {stderr:'git: '+e.message+'\n',stdout:'',exitCode:1}}
  }}]})
+ const originalRepo=repo
  const r=await shell.exec(cmd)
- return {files:await snapshot(disk),repo,cwd:r.env.PWD||root,stdout:r.stdout.slice(0,48000),stderr:r.stderr.slice(0,8000),code:r.exitCode}
+ return {files:r.exitCode?files:await snapshot(disk),repo:r.exitCode?originalRepo:repo,cwd:safeCwd(r.env.PWD),stdout:r.stdout.slice(0,48000),stderr:r.stderr.slice(0,8000),code:r.exitCode}
 }
 if(typeof self!=='undefined')self.onmessage=async({data})=>{
  try{self.postMessage(await execute(data))}

@@ -1,4 +1,5 @@
 import {execute} from './terminal.js'
+import {parser as jsParser} from '@lezer/javascript'
 import {repositoryZip,agent,archive,importArchive,bundle,changes,validPath,validate} from './project.js'
 import {editor} from './editor.js'
 import {settings} from './settings.js'
@@ -8,7 +9,7 @@ const text=e=>String(e?.message||e)
 const pretty=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})
 const uid=()=>Date.now()+'-'+Math.random().toString(36).slice(2,9)
 let db,proj,active='chat',path='index.html',cm,task,toastTimer,pending,dirty=false,draftTimer,lastChange=0
-let profile=null,queue=Promise.resolve(),revision=0,frame
+let profile=null,queue=Promise.resolve(),revision=0,requestSequence=0,frame
 const starter='<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width,initial-scale=1">\n  <title>PocketLab</title>\n</head>\n<body>\n  <h1>Hello, PocketLab!</h1>\n</body>\n</html>\n'
 function element(tag,value='',cls=''){
  const n=document.createElement(tag);n.textContent=value;n.className=cls;return n
@@ -67,25 +68,40 @@ function updateStatus(){
  el('config').classList.toggle('plain',!!profile?.address.startsWith('http://'))
  el('profile').textContent=profile?(profile.address.startsWith('http:')?'HTTP · ':'')+profile.model:'配置模型'
 }
+function storeWorkspace(nextDb){
+ const value=JSON.stringify(nextDb)
+ if(value.length>16000000)return Promise.reject(Error('本机项目库已满，请先导出备份并整理项目。'))
+ queue=queue.catch(()=>{}).then(()=>native('storeWorkspace',{value}))
+ return queue
+}
 function persist(){
  clearTimeout(draftTimer)
  const current=++revision
  dirty=true;updateStatus()
- const value=JSON.stringify(db)
- if(value.length>16000000)return Promise.reject(Error('本机项目库已满，请先导出备份并整理项目。'))
- queue=queue.catch(()=>{}).then(()=>native('storeWorkspace',{value}))
- return queue.then(()=>{if(current===revision){dirty=false;updateStatus()}})
+ return storeWorkspace(db).then(()=>{if(current===revision){dirty=false;updateStatus()}})
+}
+// AI and shell run with editing locked after flush(). Keep candidates out of autosave.
+async function commitProject(patch,title){
+ if(dirty)throw Error('项目已更改，请重新执行。')
+ const next={...proj,...patch,updated:Date.now()}
+ if(title)next.versions=withCheckpoint(title)
+ const nextDb={...db,projects:db.projects.map(p=>p===proj?next:p)}
+ await storeWorkspace(nextDb)
+ db=nextDb;proj=next
+ if(title)lastChange=0
+ updateStatus()
 }
 function changed(){
  revision++;dirty=true;proj.updated=Date.now();updateStatus()
  clearTimeout(draftTimer);draftTimer=setTimeout(()=>persist().catch(report),900)
 }
 async function flush(){if(dirty)await persist();else await queue.catch(()=>{})}
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&dirty)persist().catch(report)})
+function withCheckpoint(title){
+ return [{title,time:Date.now(),files:{...proj.files}},...proj.versions].slice(0,10)
+}
 function checkpoint(title){
  lastChange=0
- proj.versions.unshift({title,time:Date.now(),files:{...proj.files}})
- proj.versions.length=Math.min(proj.versions.length,10)
+ proj.versions=withCheckpoint(title)
 }
 function renderChat(){
  updateAgent()
@@ -138,7 +154,7 @@ function projects(){
   try{await persist()}catch(e){db=old;throw e}
   await switchTo(rest[0])
  }),'warn'))
- body.append(list,actions,element('p','PocketLab 0.3.0 · 本机项目　•　导出请点右上角保存'))
+ body.append(list,actions,element('p','PocketLab 0.4.0 · 本机项目　•　导出请点右上角保存'))
 }
 function openCode(){
  cm?.destroy();lastChange=0
@@ -224,7 +240,7 @@ el('upload').onchange=async e=>{
    const file=incoming[0]
    if(file.size>2500000)throw Error('ZIP 文件过大。')
    const files=importArchive(new Uint8Array(await file.arrayBuffer()))
-   if(current!==proj||task)return
+   if(current!==proj||task||commandTask)return
    askName('导入为新项目',file.name.slice(0,-4),name=>create({...project(name),files}))
    return
   }
@@ -234,7 +250,7 @@ el('upload').onchange=async e=>{
    const name=incoming.length===1&&/\.html$/i.test(f.name)?'index.html':f.name
    entries[validPath(name)]=await f.text()
   }
-  if(current!==proj||task)return
+  if(current!==proj||task||commandTask)return
   validate({...proj.files,...entries})
   const names=Object.keys(entries),overlap=names.filter(k=>k in proj.files)
   confirmPanel('导入 '+names.length+' 个文件',overlap.length?'将替换 '+overlap.join('、')+'，原内容保留在版本记录。':names.join('、'),async()=>{
@@ -302,8 +318,11 @@ function instrumentation(){
  addEventListener('unhandledrejection',e=>send('error',[String(e.reason)]))
  addEventListener('message',e=>{
   if(e.source!==parent||typeof e.data?.command!=='string')return
-  try{Promise.resolve((0,eval)(e.data.command)).then(v=>send('log',[v]),e=>send('error',[String(e)]))}
-  catch(err){send('error',[String(err)])}
+  // srcdoc inherits the host's eval restriction. Evaluate expressions only in this sandbox.
+  const script=document.createElement('script')
+  script.textContent=e.data.command
+  document.head.append(script)
+  script.remove()
  })
 }
 function logLine(msg,kind){
@@ -330,12 +349,20 @@ function preview(){
   root.append(frame);logLine('JavaScript · index.html')
  }catch(e){const n=element('div',text(e));n.id='previewError';root.append(n)}
 }
+// Preserve statements and display the last expression without compiling it in the host.
+function previewCommand(cmd){
+ let last=jsParser.parse(cmd).topNode.lastChild
+ while(last&&['LineComment','BlockComment',';'].includes(last.name))last=last.prevSibling
+ if(last?.name!=='ExpressionStatement')return cmd
+ const end=last.lastChild?.name===';'?last.lastChild.from:last.to
+ return cmd.slice(0,last.from)+';Promise.resolve((\n'+cmd.slice(last.from,end)+'\n)).then(console.log,console.error)'
+}
 el('repl').onsubmit=e=>{
  e.preventDefault()
  const cmd=el('expression').value
  if(!frame||!cmd.trim())return
  logLine('❯ '+cmd)
- frame.contentWindow.postMessage({command:cmd},'*');el('expression').value=''
+ frame.contentWindow.postMessage({command:previewCommand(cmd)},'*');el('expression').value=''
 }
 function lock(value){
  for(const n of document.querySelectorAll('header button,#tabs button,#config,#starters button,#prompt,#mode,#skillPick,#newThread,#threads,#feed button'))n.disabled=value
@@ -358,8 +385,10 @@ function begin(){
  el('check').showModal()
 }
 async function run(prompt,{address,model,key},confirmedHTTP){
- if(task)return
+ if(task||commandTask)return
+ const requestId=String(++requestSequence)
  task=new AbortController()
+ task.signal.addEventListener('abort',()=>native('cancel',{requestId}).catch(report),{once:true})
  lock(true)
  const feed=el('feed')
  el('start').hidden=true
@@ -371,17 +400,17 @@ async function run(prompt,{address,model,key},confirmedHTTP){
   progress('准备项目',[])
   await flush()
   const output=await agent({project:proj,mode:proj.mode,skill:db.skills.find(s=>s.id===proj.skill)?.body,prompt,model,signal:task.signal,progress,
-    ask:body=>native('ask',{key,address,confirmedHTTP,body})})
+    ask:body=>native('ask',{requestId,key,address,confirmedHTTP,body})})
   task.signal.throwIfAborted()
   let updated=JSON.stringify(output.files)!==JSON.stringify(proj.files)
   if(updated&&db.options.review){
    const approved=await reviewOutput(output)
    if(!approved){updated=false;output.summary='已放弃本次代码修改，原文件保持不变。';output.log=[]}
   }
-  if(updated){checkpoint('AI 修改 · '+prompt.slice(0,32));proj.files=output.files}
-  proj.chat.push({role:'user',content:prompt},{role:'assistant',content:output.summary.slice(0,30000),log:output.log})
-  proj.chat=proj.chat.slice(-60);proj.chatTime=proj.updated=Date.now()
-  await persist()
+  const chat=[...proj.chat,{role:'user',content:prompt},{role:'assistant',content:output.summary.slice(0,30000),log:output.log}].slice(-60)
+  task.signal.throwIfAborted()
+  el('stop').hidden=true
+  await commitProject({chat,chatTime:Date.now(),files:updated?output.files:proj.files},updated?'AI 修改 · '+prompt.slice(0,32):'')
   toast(updated?'已保存修改 · 点运行预览查看':'已收到回复')
  }catch(e){
   el('prompt').value=prompt
@@ -402,7 +431,7 @@ bind('demo',async()=>{await create(project('星尘巡游 '+(db.projects.length+1
 bind('import',()=>el('upload').click())
 bind('no',()=>el('check').close())
 bind('run',begin)
-bind('stop',async()=>{task?.abort();await native('cancel')})
+bind('stop',()=>{if(!el('stop').hidden)task?.abort()})
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>tab(b.dataset.tab)
 el('fileSelect').onchange=()=>{path=el('fileSelect').value;openCode()}
 el('prompt').oninput=e=>{e.target.style.height='auto';e.target.style.height=Math.max(52,e.target.scrollHeight)+'px'}
@@ -680,25 +709,23 @@ async function runCommand(cmd){
  el('abortCmd').hidden=false;el('execCmd').hidden=true
  try{
   await flush()
+  commandTask.signal.throwIfAborted()
   const result=await execute(cmd,proj,term.cwd,commandTask.signal)
-  validate(result.files)
-  const changedFiles=changes(proj.files,result.files)
+  commandTask.signal.throwIfAborted()
   if(result.stdout)term.lines.push([result.stdout.trimEnd()])
   if(result.stderr)term.lines.push([result.stderr.trimEnd(),'warn'])
-  if(result.code!==0)term.lines.push(['退出码 '+result.code,'warn'])
   if(result.code===0){
-   if(changedFiles.length||JSON.stringify(result.repo)!==JSON.stringify(proj.repo||{})){
-    const before={...proj,versions:proj.versions.slice()}
-    try{
-     if(changedFiles.length){checkpoint('终端编辑');proj.files=result.files}
-     proj.repo=result.repo;proj.updated=Date.now()
-     await persist()
-    }catch(e){Object.assign(proj,before);throw e}
-    if(changedFiles.length)term.lines.push(['已更新 '+changedFiles.length+' 个文件','dim'])
+   validate(result.files)
+   const count=changes(proj.files,result.files).length
+   if(count||JSON.stringify(result.repo)!==JSON.stringify(proj.repo||{})){
+    commandTask.signal.throwIfAborted()
+    el('abortCmd').hidden=true
+    await commitProject({files:result.files,repo:result.repo},count?'终端编辑':'')
+    if(count)term.lines.push(['已更新 '+count+' 个文件','dim'])
    }
    term.cwd=result.cwd
-  }else if(changedFiles.length)term.lines.push(['命令失败，项目改动已放弃。','warn'])
- }catch(e){term.lines.push([text(e),'warn'])}
+  }else term.lines.push(['退出码 '+result.code+' · 命令失败，项目改动已放弃。','warn'])
+ }catch(e){term.lines.push([commandTask.signal.aborted?'已停止，文件保持不变。':text(e),'warn'])}
  finally{
   term.lines=term.lines.slice(-80)
   commandTask=null;disabled.forEach(n=>n.disabled=false)
@@ -707,7 +734,7 @@ async function runCommand(cmd){
 }
 function setupUI(){
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden&&dirty&&db)flush().catch(report)
+  if(document.hidden&&dirty&&db&&!task&&!commandTask)flush().catch(report)
  })
  const viewport=window.visualViewport
  if(viewport){
@@ -733,7 +760,7 @@ function setupUI(){
  bind('appearance',appearance)
  for(const k of ['buzz','review'])bind(k,()=>{db.options[k]=!db.options[k];changed();mine()})
  bind('about',()=>{
-  const body=panel('PocketLab · 0.3.0')
+  const body=panel('PocketLab · 0.4.0')
   for(const line of ['所有项目和对话保存在此设备。卸载前请导出项目。','请求模型会发送当前项目文件、最近六条对话和选中技能。HTTP 会明文传输密钥和内容。仅使用可信网关。','终端使用 just-bash、isomorphic-git。只保留项目文本和本地 Git 对象。命令历史仅当前启动有效。','预览运行本地 HTML、CSS 和普通 JS。请勿运行不可信项目。每个项目最多 48 个文件。','使用 ZCode 回合及补丁模块、CodeMirror 和 Lucide。许可说明随包提供。'])body.append(element('p',line))
  })
  for(const [id,txt] of [['explain','概述这个项目的结构和运行方式。'],['mobile','为当前项目优化触屏操作，适配手机竖屏和横屏。'],['checkCode','审查当前项目，列出风险和可以复现的测试步骤。']])
@@ -742,7 +769,7 @@ function setupUI(){
  el('cmdForm').onsubmit=e=>{e.preventDefault();runCommand(el('cmd').value)}
  for(const b of document.querySelectorAll('#cmdStrip button'))b.onclick=()=>runCommand(b.textContent)
  bind('clearCmd',()=>runCommand('clear'));bind('shellHelp',()=>runCommand('help'))
- bind('abortCmd',()=>commandTask?.abort())
+ bind('abortCmd',()=>{if(!el('abortCmd').hidden)commandTask?.abort()})
  bind('cmdHistory',()=>{
   const body=panel('历史命令'),list=element('div','','list')
   for(const cmd of getTerm().history)list.append(button(cmd,()=>{dismiss();el('cmd').value=cmd;el('cmd').focus()}))

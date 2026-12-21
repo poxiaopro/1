@@ -45,6 +45,7 @@ __attribute__((objc_root_class))
 -(BOOL)isEqualToString:(NSString*)s;
 -(BOOL)containsString:(NSString*)s;
 -(BOOL)hasPrefix:(NSString*)s;
+-(unsigned short)characterAtIndex:(NSUInteger)index;
 @property(readonly) NSUInteger length;
 @end
 @interface NSDictionary:NSObject
