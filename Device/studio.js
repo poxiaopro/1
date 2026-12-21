@@ -1,6 +1,6 @@
 import {execute} from './terminal.js'
 import {parser as jsParser} from '@lezer/javascript'
-import {repositoryZip,agent,archive,importArchive,bundle,changes,validPath,validate} from './project.js'
+import {repositoryZip,agent,archive,importArchive,bundle,changes,validPath,validate,normalizeWorkspace,serializeWorkspace,createPublishedSnapshot,deletePublishedSnapshot,recordRelease,fingerprint,reviewSelection,applyReview,lineStats} from './project.js'
 import {editor} from './editor.js'
 import {settings} from './settings.js'
 const el=id=>document.getElementById(id)
@@ -59,39 +59,83 @@ function item(title,desc,fn,current=false){
  return b
 }
 function project(name,html=starter){
- return {id:uid(),name,files:{'index.html':html},chat:[],versions:[],updated:Date.now()}
+ return {id:uid(),name,files:{'index.html':html},chat:[],versions:[],published:[],updated:Date.now()}
+}
+let readOnlyReason='',storeError='',pendingJump
+const alerts=new Map()
+function deskAlert(kind,error,retry){
+ if(error)alerts.set(kind,{message:text(error),retry})
+ else alerts.delete(kind)
+ const bar=el('deskAlert')
+ bar.hidden=!alerts.size
+ bar.replaceChildren()
+ for(const {message,retry} of alerts.values()){
+  const row=element('div','','row')
+  row.append(element('span',message))
+  if(retry)row.append(button('重试',retry,'small soft'))
+  bar.append(row)
+ }
 }
 function updateStatus(){
- el('fileStatus').textContent=dirty?'● 未保存':'已保存 · '+Object.keys(proj.files).length+' 个文件'
- el('saveTop').lastChild.textContent=dirty?'保存 •':'保存'
+ const state=storeError?'error':dirty?'dirty':'saved'
+ el('fileStatus').setAttribute?.('data-state',state)
+ el('fileStatus').textContent=readOnlyReason?'只读':storeError?'保存失败':dirty?'● 未保存':'已保存 · '+Object.keys(proj.files).length+' 个文件'
+ el('saveTop').lastChild.textContent=storeError?'重试保存':dirty?'保存 •':'保存'
  el('title').textContent=active==='desk'||active==='mine'?'PocketLab':proj.name
  el('config').classList.toggle('plain',!!profile?.address.startsWith('http://'))
  el('profile').textContent=profile?(profile.address.startsWith('http:')?'HTTP · ':'')+profile.model:'配置模型'
 }
 function storeWorkspace(nextDb){
- const value=JSON.stringify(nextDb)
- if(value.length>16000000)return Promise.reject(Error('本机项目库已满，请先导出备份并整理项目。'))
+ if(readOnlyReason)return Promise.reject(Error(readOnlyReason))
+ let value
+ try{value=serializeWorkspace(nextDb)}catch(e){return Promise.reject(e)}
  queue=queue.catch(()=>{}).then(()=>native('storeWorkspace',{value}))
  return queue
 }
+function saved(){
+ storeError=''
+ deskAlert('store')
+ updateStatus()
+}
+function saveFailed(e,retry){
+ storeError=text(e)
+ deskAlert('store','保存失败 · '+storeError,retry)
+ updateStatus()
+}
 function persist(){
+ if(readOnlyReason)return Promise.reject(Error(readOnlyReason))
  clearTimeout(draftTimer)
  const current=++revision
  dirty=true;updateStatus()
- return storeWorkspace(db).then(()=>{if(current===revision){dirty=false;updateStatus()}})
+ return storeWorkspace(db).then(()=>{
+  if(current===revision){dirty=false;saved()}
+ },e=>{
+  if(current===revision)saveFailed(e,persist)
+  throw e
+ })
 }
-// AI and shell run with editing locked after flush(). Keep candidates out of autosave.
-async function commitProject(patch,title){
+// A failed candidate must never enter draft autosave. Retry only against its original base.
+async function commitProject(patch,title,onCommit){
  if(dirty)throw Error('项目已更改，请重新执行。')
+ const base=proj,current=revision
  const next={...proj,...patch,updated:Date.now()}
  if(title)next.versions=withCheckpoint(title)
  const nextDb={...db,projects:db.projects.map(p=>p===proj?next:p)}
- await storeWorkspace(nextDb)
+ try{await storeWorkspace(nextDb)}catch(e){
+  saveFailed(e,async()=>{
+   if(base!==proj||revision!==current||dirty)return persist()
+   await commitProject(patch,title,onCommit)
+   tab(active)
+  })
+  throw e
+ }
  db=nextDb;proj=next
  if(title)lastChange=0
- updateStatus()
+ saved()
+ onCommit?.()
 }
 function changed(){
+ if(readOnlyReason)throw Error(readOnlyReason)
  revision++;dirty=true;proj.updated=Date.now();updateStatus()
  clearTimeout(draftTimer);draftTimer=setTimeout(()=>persist().catch(report),900)
 }
@@ -103,6 +147,157 @@ function checkpoint(title){
  lastChange=0
  proj.versions=withCheckpoint(title)
 }
+let followFeed=true
+function followOutput(){
+ const feed=el('feed')
+ if(followFeed)feed.scrollTop=feed.scrollHeight
+ el('feedJump').hidden=followFeed
+}
+el('feed').addEventListener('scroll',()=>{
+ const feed=el('feed')
+ followFeed=feed.scrollHeight-feed.scrollTop-feed.clientHeight<48
+ el('feedJump').hidden=followFeed
+})
+bind('feedJump',()=>{followFeed=true;followOutput()})
+function toolTarget(t){
+ const n=t.exists?button(t.label,()=>openPath(t.file,t.line),'tool-target'):element('div',t.label,'tool-missing')
+ if(t.exists){
+  n.setAttribute?.('data-file',t.file)
+  n.setAttribute?.('data-line',t.line)
+ }
+ if(t.severity)n.setAttribute?.('data-severity',t.severity)
+ return n
+}
+const stateNames={queued:'等待',running:'执行中',ok:'完成',error:'失败',rolled_back:'本轮写入已回滚',aborted:'已停止',rejected:'已放弃'}
+function toolCard(step){
+ const card=element('details','','tool-card')
+ card.setAttribute?.('data-tool-id',step.id)
+ card.setAttribute?.('data-tool-name',step.tool)
+ card.setAttribute?.('data-state',step.state)
+ card.open=['running','error','rolled_back'].includes(step.state)
+ const head=element('summary')
+ head.append(element('b',step.label),element('small',(step.partial?'部分放弃':stateNames[step.state])+(step.ms?' · '+step.ms+' ms':'')))
+ if(step.tool==='read_file'&&step.targets.length)head.append(toolTarget({...step.targets[0],label:step.summary}))
+ else if(step.summary)head.append(element('span',step.summary))
+ card.append(head)
+ if(step.error&&step.state!=='rolled_back')card.append(element('p',step.error,'tool-failure'))
+ if(step.tool==='read_file'&&!step.error)card.append(element('pre',step.outputPreview))
+ else{
+  const list=element('div','','tool-results')
+  const draw=all=>{
+   const limit=step.tool==='list_files'&&!all?12:step.targets.length
+   list.replaceChildren(...step.targets.slice(0,limit).map(toolTarget))
+   if(step.targets.length>limit)list.append(button('展开全部',()=>draw(true),'small soft show-all'))
+  }
+  draw(false);card.append(list)
+ }
+ return card
+}
+function traceView(feed,id){
+ const article=element('article','','agent-trace'),groups=new Map()
+ article.setAttribute?.('data-task-id',id)
+ article.hidden=true
+ feed.append(article)
+ function group(round){
+  if(groups.has(round))return groups.get(round)
+  const section=element('div','','trace-round')
+  section.setAttribute?.('data-round',round)
+  section.append(element('small','第 '+round+' 轮'))
+  const thought=element('details','','reasoning'),head=element('summary'),body=element('div')
+  thought.hidden=true;thought.append(head,body)
+  section.append(thought)
+  const record={section,thought,head,body,cards:new Map()}
+  groups.set(round,record)
+  article.hidden=false;article.append(section)
+  return record
+ }
+ function reason({round,text,ms,count},streaming=false){
+  const {thought,head,body}=group(round)
+  thought.hidden=false
+  thought.setAttribute?.('data-state',streaming?'streaming':'done')
+  head.textContent=streaming?'思考中… · '+count+' 字':'已思考 '+(ms/1000).toFixed(1)+' 秒'
+  body.textContent=text
+  thought.open=streaming
+ }
+ function step(s){
+  const {section,cards}=group(s.round)
+  const old=cards.get(s.id),card=toolCard(s)
+  if(old)old.replaceWith?.(card)
+  else section.append(card)
+  cards.set(s.id,card)
+ }
+ function finish(message){
+  const rounds=new Set([...(message.reasoning||[]),...(message.trace||[])].map(v=>v.round))
+  for(const round of [...rounds].sort((a,b)=>a-b)){
+   const r=message.reasoning?.find(r=>r.round===round)
+   if(r)reason(r)
+   for(const s of message.trace||[])if(s.round===round)step(s)
+  }
+  if(!rounds.size&&!groups.size)article.remove?.()
+ }
+ return {reason,step,finish}
+}
+function liveReply(feed,id,signal){
+ const view=traceView(feed,id)
+ const node=element('div','','msg assistant')
+ node.hidden=true;feed.append(node)
+ let frameId,round=0,tail='',count=0,answer='',done=false,started
+ function paint(){
+  frameId=null
+  if(signal.aborted||done)return
+  if(count)view.reason({round,text:tail,count},true)
+  node.hidden=!answer
+  node.textContent=answer
+  followOutput()
+ }
+ function schedule(){
+  if(frameId==null)frameId=window.requestAnimationFrame?.(paint)
+ }
+ function event(ev){
+  if(done||signal.aborted&&ev.type!=='task_error')return
+  switch(ev.type){
+   case 'round_start':
+    round=ev.round;tail='';answer='';count=0;started=Date.now();break
+   case 'reasoning_delta':
+    count+=Array.from(ev.delta).length
+    tail=(tail+ev.delta).slice(-240).split('\n').slice(-2).join('\n');break
+   case 'text_delta':answer+=ev.delta;break
+   case 'round_response':
+    count=0
+    if(ev.reasoning)view.reason(ev.reasoning)
+    break
+   case 'tool_start':case 'tool_end':view.step(ev.step);break
+   case 'tools_queued':case 'round_rollback':for(const step of ev.steps)view.step(step);break
+   case 'task_error':
+    if(count)view.reason({round,text:tail,ms:Date.now()-started})
+    count=0
+    view.finish(ev)
+    break
+  }
+  schedule()
+  // Yield between synchronous tools so taps, cancellation and paints can run.
+  if(ev.type==='tool_start'&&window.setTimeout)return new Promise(resolve=>window.setTimeout(resolve,0))
+ }
+ function finish(content,message){
+  done=true
+  if(frameId!=null)window.cancelAnimationFrame?.(frameId)
+  if(message)view.finish(message)
+  node.hidden=false
+  formatted(content,node)
+  followOutput()
+ }
+ signal.addEventListener('abort',()=>{
+  if(frameId!=null)window.cancelAnimationFrame?.(frameId)
+  node.setAttribute?.('data-state','aborted')
+ },{once:true})
+ return {event,finish}
+}
+function chatActions(){
+ const row=element('div','','actions')
+ row.append(button('查看源码',()=>tab('files'),'small soft'),button('运行预览',()=>tab('preview'),'small primary'))
+ el('feed').append(row)
+ followOutput()
+}
 function renderChat(){
  updateAgent()
  const feed=el('feed'),start=el('start')
@@ -112,20 +307,20 @@ function renderChat(){
  el('intro').textContent=proj.files['index.html']===starter?'从一句话开始，或导入你已有的代码。':'可以直接改源码，也可以让 AI 帮你修改。'
  for(const m of proj.chat){
   const n=m.role==='assistant'?formatted(m.content):element('div',m.content,'msg user')
-  if(m.log?.length)n.append(element('div',m.log.join('\n'),'trace'))
+  if(m.trace?.length||m.reasoning?.length)traceView(feed,m.taskId).finish(m)
+  else if(m.log?.length)n.append(element('div',m.log.join('\n'),'trace'))
   feed.append(n)
  }
- if(proj.chat.length&&!task){
-  const row=element('div','','actions')
-  row.append(button('查看源码',()=>tab('files'),'small soft'),button('运行预览',()=>tab('preview'),'small primary'))
-  feed.append(row)
- }
- feed.scrollTop=feed.scrollHeight
+ followFeed=true
+ if(proj.chat.length&&!task)chatActions()
+ else followOutput()
 }
 async function switchTo(target){
  await flush()
  dismiss();proj=target;db.active=proj.id;path='index.html';lastChange=0
- el('prompt').value='';el('prompt').style.height='';el('working').hidden=true;tab('desk');await persist()
+ el('prompt').value='';el('prompt').style.height='';el('working').hidden=true
+ deskAlert('preview');deskAlert('export');tab('desk')
+ if(!readOnlyReason)await persist()
 }
 function create(newProj){
  if(db.projects.some(p=>p.name===newProj.name))throw Error('项目名已存在，请换一个。')
@@ -154,6 +349,7 @@ function projects(){
   try{await persist()}catch(e){db=old;throw e}
   await switchTo(rest[0])
  }),'warn'))
+ actions.hidden=!!readOnlyReason
  body.append(list,actions,element('p','PocketLab 0.4.0 · 本机项目　•　导出请点右上角保存'))
 }
 function openCode(){
@@ -167,7 +363,7 @@ function openCode(){
   const now=Date.now()
   if(now-lastChange>30000)checkpoint('手动编辑 '+path)
   lastChange=now;proj.files[path]=content;changed()
- })
+ },!!readOnlyReason)
 }
 function tab(name){
  if(!proj||task||commandTask)return
@@ -176,6 +372,7 @@ function tab(name){
  for(const section of document.querySelectorAll('main>section'))section.hidden=section.id!==name
  for(const btn of document.querySelectorAll('[data-tab]'))btn.classList.toggle('on',btn.dataset.tab===({preview:'files',versions:'desk'}[name]||name))
  active=name
+ el('app').classList.toggle('is-scrolled',false)
  if(name==='desk')dashboard()
  if(name==='shell')showTerm()
  if(name==='mine')mine()
@@ -228,6 +425,7 @@ function fileList(){
  }),button('删除 '+path,()=>confirmPanel('删除文件？','删除后可通过版本记录恢复。',async()=>{
   checkpoint('删除 '+path);delete proj.files[path];path='index.html';changed();dismiss();openCode();await flush()
  }),'warn'))
+ actions.hidden=!!readOnlyReason
  body.append(list,actions,element('p','新建文件时输入 src/main.js 即可建目录。支持 HTML、CSS、JS、JSON、MD、TXT。入口为 index.html。'))
 }
 el('upload').onchange=async e=>{
@@ -260,6 +458,7 @@ el('upload').onchange=async e=>{
  }catch(err){report(err)}
 }
 function versions(){
+ publishedList()
  const list=el('snapshots');list.replaceChildren()
  for(const v of proj.versions){
   list.append(item(v.title,pretty(v.time)+' · 修改前的版本',()=>{
@@ -275,31 +474,87 @@ function versions(){
     }
    }
    body.append(diff)
-   if(edits.length)body.append(button('恢复此版本',async()=>{
+   if(edits.length&&!readOnlyReason)body.append(button('恢复此版本',async()=>{
     checkpoint('版本恢复');proj.files={...v.files};path='index.html';changed();dismiss();versions();await flush();toast('已恢复项目文件')
    },'primary'))
   }))
  }
  if(!proj.versions.length)list.append(element('p','还没有历史版本。编辑或生成代码后会自动保留修改前的内容。'))
 }
+async function publish(){
+ askName('发布快照',proj.name,async label=>{
+  await flush()
+  const {published,release}=createPublishedSnapshot(proj,label,db)
+  await commitProject({published,release})
+  dismiss();versions();toast('已发布 v'+release.version)
+ })
+}
+function publishedList(){
+ const list=el('published')
+ list.replaceChildren()
+ for(const s of proj.published){
+  list.append(item('v'+s.version+' · '+s.label,pretty(s.at)+' · '+Object.keys(s.files).length+' 个文件',()=>{
+   const body=panel(s.label)
+   body.append(element('p','发布 v'+s.version+' · '+pretty(s.at)),element('pre',Object.keys(s.files).join('\n')))
+   if(readOnlyReason)return
+   body.append(button('恢复到开发版',()=>confirmPanel('恢复到开发版？','当前文件会保留在开发版历史中。',async()=>{
+    await flush()
+    await commitProject({files:{...s.files}},'恢复发布版 v'+s.version)
+    path='index.html';dismiss();versions()
+   }), 'primary'),button('删除快照',()=>confirmPanel('删除发布快照？','开发版文件和发布版本号将保留。',async()=>{
+    const {published}=deletePublishedSnapshot(proj,s.id)
+    // Deletion must also work when a dirty draft exceeds the workspace limit.
+    proj.published=published
+    await persist();dismiss();versions()
+   }),'warn'))
+  }))
+ }
+ if(!proj.published.length)list.append(element('p','还没有发布快照。最多可保留 5 个。'))
+}
+function defaultStem(){
+ return proj.name.replace(/[\\/:]/g,'-').replace(/^\.+/,'').slice(0,32)+'-'+new Date().toISOString().slice(11,19).replaceAll(':','')
+}
+async function exportCopy(format,destination,name,repo=false){
+ const base=proj
+ const files={...base.files}
+ let outcome,stem
+ try{
+  stem=name.trim().replace(/\.(zip|html)$/i,'')
+  if(!stem||stem.length>60||/^[.]|[\\/:\x00-\x1f]/.test(stem)){
+   stem=''
+   throw Error('请输入 1 到 60 个字符的文件名，不含斜线或冒号。')
+  }
+  const html=repo?repositoryZip(files,base.repo):format==='zip'?archive(files):bundle(files)
+  if(repo&&html.length>4000000)throw Error('仓库过大，请单独导出源码。')
+  outcome=await native('saveCopy',{stem,html,destination,format})
+  if(outcome!=='saved')return
+ }catch(e){
+  deskAlert('export','导出失败 · '+text(e),()=>stem?exportCopy(format,destination,name,repo):save())
+  throw e
+ }
+ deskAlert('export')
+ dismiss()
+ if(format==='html'&&!readOnlyReason&&db.projects.includes(base)){
+  base.release=recordRelease({...base,files}).release
+  if(active==='desk')dashboard()
+  await persist()
+ }
+ toast(destination==='local'?'已保存到「我的 iPhone → PocketLab」':'已导出到文件')
+}
 function save(){
  if(!proj||task||commandTask)return
  const body=panel('保存与导出')
  const field=element('input')
  field.setAttribute('aria-label','副本名称')
- field.value=proj.name.replace(/[\\/:]/g,'-').replace(/^\.+/,'').slice(0,32)+'-'+new Date().toISOString().slice(11,19).replaceAll(':','')
+ field.value=defaultStem()
  const stack=element('div','','stack')
- async function copy(format,destination){
-  const stem=field.value.trim().replace(/\.(zip|html)$/i,'')
-  if(!stem||stem.length>60||/^[.]|[\\/:\x00-\x1f]/.test(stem))throw Error('请输入 1 到 60 个字符的文件名，不含斜线或冒号。')
-  const html=format==='zip'?archive(proj.files):bundle(proj.files)
-  const outcome=await native('saveCopy',{stem,html,destination,format})
-  if(outcome!=='saved')return
-  dismiss();toast(destination==='local'?'已保存到「我的 iPhone → PocketLab」':'已导出到文件')
- }
- stack.append(button('保存当前项目',async()=>{await persist();lastChange=0;dismiss();toast('已保存全部文件和对话')},'primary'),
-  element('small','副本名称（自动添加扩展名）'),field,
+ const copy=(format,destination)=>exportCopy(format,destination,field.value)
+ const draft=button('保存开发版',async()=>{await persist();lastChange=0;dismiss();toast('已保存全部文件和对话')},'primary')
+ draft.disabled=!!readOnlyReason
+ stack.append(element('small','本机开发版'),draft,
+  element('small','副本名称（自动添加扩展名）'),field,element('small','单文件网页 · 发布版'),
   button('保存 HTML 到本机',()=>copy('html','local')),button('另存 HTML 到「文件」…',()=>copy('html','picker')),
+  element('small','项目源码 · ZIP'),
   button('导出项目 ZIP 到「文件」…',()=>copy('zip','picker')),button('保存 ZIP 到本机',()=>copy('zip','local')))
  body.append(element('p','编辑会自动保存。HTML 合并本地样式和脚本，ZIP 包含项目内所有原始文件。两者均不包含模型设置和对话。'),stack)
 }
@@ -334,7 +589,10 @@ function logLine(msg,kind){
 window.addEventListener('message',e=>{
  if(!frame||e.source!==frame.contentWindow||e.data?.source!=='lab.log'||typeof e.data.msg!=='string')return
  logLine(e.data.msg.slice(0,2000),e.data.kind)
- if(e.data.kind==='error')el('console').hidden=false
+ if(e.data.kind==='error'){
+  el('console').hidden=false
+  deskAlert('preview','运行失败 · '+e.data.msg.slice(0,260),()=>tab('preview'))
+ }
 })
 function preview(){
  frame?.remove();frame=null
@@ -342,12 +600,12 @@ function preview(){
  root.replaceChildren();el('logs').replaceChildren();el('console').hidden=true;el('expression').value=''
  try{
   const output=bundle(proj.files)
-  const preamble=`<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"><script>(${instrumentation.toString()})()<\/script>`
+  const preamble=`<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"><script>(${instrumentation.toString()})()<\/script>`
   frame=element('iframe')
   frame.title='运行预览';frame.sandbox='allow-scripts';frame.referrerPolicy='no-referrer'
   frame.srcdoc=output.replace(/<head[^>]*>/i,m=>m+preamble)
-  root.append(frame);logLine('JavaScript · index.html')
- }catch(e){const n=element('div',text(e));n.id='previewError';root.append(n)}
+  root.append(frame);deskAlert('preview');logLine('JavaScript · index.html')
+ }catch(e){deskAlert('preview','预览失败 · '+text(e),()=>tab('preview'));const n=element('div',text(e));n.id='previewError';root.append(n)}
 }
 // Preserve statements and display the last expression without compiling it in the host.
 function previewCommand(cmd){
@@ -365,12 +623,12 @@ el('repl').onsubmit=e=>{
  frame.contentWindow.postMessage({command:previewCommand(cmd)},'*');el('expression').value=''
 }
 function lock(value){
- for(const n of document.querySelectorAll('header button,#tabs button,#config,#starters button,#prompt,#mode,#skillPick,#newThread,#threads,#feed button'))n.disabled=value
+ for(const n of document.querySelectorAll('header button,#tabs button,#config,#starters button,#prompt,#mode,#skillPick,#newThread,#threads,#feed button:not(.tool-target):not(.show-all)'))n.disabled=value
  el('stop').hidden=!value;el('run').hidden=value
  el('working').hidden=!value
 }
 function begin(){
- if(!proj||task||commandTask)return
+ if(readOnlyReason||!proj||task||commandTask)return
  const prompt=el('prompt').value.trim()
  if(!prompt){el('prompt').focus();return}
  if(!profile){prefs.edit(true);return}
@@ -386,42 +644,60 @@ function begin(){
 }
 async function run(prompt,{address,model,key},confirmedHTTP){
  if(task||commandTask)return
- const requestId=String(++requestSequence)
+ const requestId=String(++requestSequence),taskId=uid()
  task=new AbortController()
  task.signal.addEventListener('abort',()=>native('cancel',{requestId}).catch(report),{once:true})
  lock(true)
  const feed=el('feed')
  el('start').hidden=true
+ feed.querySelector?.(':scope > .actions')?.remove?.()
  feed.append(element('div',prompt,'msg user'))
+ followFeed=true
+ const live=liveReply(feed,taskId,task.signal)
  el('prompt').value='';el('prompt').style.height=''
  feed.scrollTop=feed.scrollHeight
  const progress=(label,log)=>el('working').textContent=label+(log.length?' · '+log.at(-1):'')
  try{
   progress('准备项目',[])
   await flush()
-  const output=await agent({project:proj,mode:proj.mode,skill:db.skills.find(s=>s.id===proj.skill)?.body,prompt,model,signal:task.signal,progress,
-    ask:body=>native('ask',{requestId,key,address,confirmedHTTP,body})})
+  const transport=window.PocketLabTransport
+  const ask=typeof transport==='function'?transport:transport?.requestModel?.bind(transport)
+  const output=await agent({project:proj,onEvent:live.event,stream:!!ask,mode:proj.mode,skill:db.skills.find(s=>s.id===proj.skill)?.body,prompt,model,signal:task.signal,progress,
+    ask:ask||((body)=>native('ask',{requestId,key,address,confirmedHTTP,body}))})
   task.signal.throwIfAborted()
   let updated=JSON.stringify(output.files)!==JSON.stringify(proj.files)
   if(updated&&db.options.review){
    const approved=await reviewOutput(output)
-   if(!approved){updated=false;output.summary='已放弃本次代码修改，原文件保持不变。';output.log=[]}
+   applyReview(output,approved,proj.files)
+   updated=!!approved
   }
-  const chat=[...proj.chat,{role:'user',content:prompt},{role:'assistant',content:output.summary.slice(0,30000),log:output.log}].slice(-60)
+  const message={role:'assistant',taskId,content:output.summary.slice(0,30000),log:output.log,trace:output.trace,reasoning:output.reasoning}
+  const chat=[...proj.chat,{role:'user',content:prompt},message].slice(-60)
   task.signal.throwIfAborted()
   el('stop').hidden=true
-  await commitProject({chat,chatTime:Date.now(),files:updated?output.files:proj.files},updated?'AI 修改 · '+prompt.slice(0,32):'')
-  toast(updated?'已保存修改 · 点运行预览查看':'已收到回复')
+  await commitProject({chat,chatTime:Date.now(),files:updated?output.files:proj.files},updated?'AI 修改 · '+prompt.slice(0,32):'',()=>{
+   el('working').textContent='';el('working').hidden=true
+   if(el('prompt').value===prompt){el('prompt').value='';el('prompt').style.height=''}
+   if(task)live.finish(message.content,message)
+   toast(updated?'已保存修改 · 点运行预览查看':'已收到回复')
+  })
  }catch(e){
   el('prompt').value=prompt
   pending=task.signal.aborted?'已停止，本次修改未写入。':text(e)
+  live.finish(pending)
  }finally{
-  task=null;lock(false);renderChat();updateStatus()
+  task=null;lock(false);updateAgent();updateStatus();chatActions()
   if(pending){el('working').textContent=pending;el('working').hidden=false;pending=''}
+  if(pendingJump){
+   const {file,line}=pendingJump
+   pendingJump=null;openPath(file,line)
+  }
  }
 }
 const prefs=settings({el,native,begin,setProfile:p=>{profile=p;updateStatus();if(active==='mine')mine()},toast})
-bind('add',newProject);bind('project',projects);bind('saveTop',save)
+bind('add',newProject);bind('project',projects);bind('saveTop',()=>storeError?alerts.get('store').retry():save())
+bind('exportCurrent',()=>exportCopy('html','picker',defaultStem()))
+bind('publish',publish)
 bind('newfile',newFile);bind('explore',fileList);bind('play',()=>tab('preview'))
 bind('undo',()=>cm.undo());bind('redo',()=>cm.redo());bind('search',()=>cm.search())
 bind('history',()=>tab('versions'));bind('restart',preview)
@@ -439,20 +715,23 @@ async function boot(){
  lock(true);el('stop').hidden=true
  el('working').textContent='打开本机项目…'
  const raw=await native('loadWorkspace')
- if(raw){
-  db=JSON.parse(raw)
-  proj=db.projects.find(p=>p.id===db.active)||db.projects[0]
-  if(!proj)throw Error('项目库读取失败，原数据未改动。')
- }else{
+ let fallback
+ if(!raw){
   let old=''
   try{old=await native('read')}catch{toast('旧文件暂未导入，原文件仍在「文件」内。',true)}
-  proj=project(old?'原有网页':'我的项目',old||starter)
-  db={active:proj.id,projects:[proj]}
-  await persist()
+  fallback=project(old?'原有网页':'我的项目',old||starter)
  }
+ const normalized=normalizeWorkspace(raw,fallback)
+ db=normalized.db;readOnlyReason=normalized.reason
+ proj=db.projects.find(p=>p.id===db.active)
+ if(!raw)await persist().catch(report)
  initUI()
  await prefs.load()
  lock(false);tab('desk')
+ if(readOnlyReason){
+  deskAlert('schema',readOnlyReason)
+  for(const n of document.querySelectorAll('#add,#newBtn,#import,#demo,#newfile,#undo,#redo,#publish,#gitBtn,#gitVersions,#shell button,#cmd,#chat button:not(.tool-target):not(#feedJump),#prompt,#mine button,#openThreads,#latest button,#editAI'))n.disabled=true
+ }
 }
 // Shared by all five workspaces. The project holds files, active messages and archived threads.
 const names={dark:'深色',light:'浅色',auto:'跟随系统'}
@@ -492,9 +771,16 @@ function compactEntry(label,desc,fn,tag){
  wrap.append(element('small',desc));b.append(wrap,element('small','›'))
  return b
 }
-function openPath(k,line){
- path=k;dismiss();tab('files')
- if(line)cm.jump(line)
+function openPath(file,line=1){
+ if(typeof file!=='string')return
+ if(task){
+  pendingJump={file,line}
+  toast('任务完成后打开');return
+ }
+ if(!Object.hasOwn(proj.files,file)){toast('当前项目中没有此文件。');return}
+ const n=Math.min(proj.files[file].split(/\r\n?|\n/).length,Math.max(1,Math.trunc(line)||1))
+ path=file;dismiss();tab('files')
+ cm.jump(n)
 }
 function dashboard(){
  el('heroName').textContent=proj.name
@@ -503,10 +789,11 @@ function dashboard(){
  el('meta').textContent=keys.length+' 个文件 · '+sizeOf(Object.values(proj.files).join(''))
  el('branch').textContent=proj.repo?.HEAD?'main · 查看状态和提交':'初始化当前项目'
  el('recent').replaceChildren(...entries.slice(0,3).map(k=>compactEntry(k,proj.files[k].split('\n').length+' 行  ·  '+sizeOf(proj.files[k]),()=>openPath(k),iconFor(k))))
- el('library').hidden=db.projects.length<2
+ el('library').hidden=db.projects.length<1
  el('apps').replaceChildren(...[...db.projects].sort((a,b)=>b.updated-a.updated).map(p=>{
   const launch=button('',async()=>{if(p!==proj)await switchTo(p);tab('preview')},'launch')
-  launch.append(element('span',Array.from(p.name)[0]),element('b',p.name),element('small','▷  运行'))
+  const release=p.release?'发布 v'+p.release.version+' · '+(p.release.digest===fingerprint(p.files)?'已同步':'有改动'):'未发布'
+  launch.append(element('span',Array.from(p.name)[0]),element('em','开发版'),element('b',p.name),element('small',release))
   return launch
  }))
  const tasks=allThreads().filter(t=>t.chat.length).sort((a,b)=>b.time-a.time)
@@ -543,6 +830,7 @@ function activeThread(){
 function allThreads(){return [activeThread(),...(proj.threads||[])]}
 function threadName(t){return oneline(t.chat[0]?.content||'新对话')}
 function chooseThread(id){
+ if(readOnlyReason)return tab('chat')
  if(id!==proj.threadId){
   const threads=allThreads()
   const target=threads.find(t=>t.id===id)||{id:uid(),chat:[],time:Date.now()}
@@ -591,26 +879,42 @@ function editSkill(current){
 }
 function reviewOutput(output){
  return new Promise(resolve=>{
-  const body=panel('审阅本次更改'),diff=element('div')
-  diff.id='diff'
+  const body=panel('审阅本次更改'),diff=element('div'),summary=element('p')
+  diff.id='diff';summary.id='reviewSummary'
   const rows=[]
+  const selected=()=>rows.filter(row=>row.check.checked).map(row=>row.path)
+  const footer=element('nav')
+  const done=choice=>{el('panel').onclose=null;dismiss();resolve(choice)}
+  el('panel').onclose=()=>{el('panel').onclose=null;resolve(null)}
+  const discard=button('全部放弃',()=>done(null))
+  const apply=button('',()=>done(reviewSelection(proj.files,output.files,selected())),'primary')
+  discard.id='reviewDiscardAll';apply.id='reviewApply'
+  function update(){
+   const count=selected().length
+   apply.textContent='应用 '+count+' 个文件'
+   apply.disabled=count===0
+   summary.textContent='已选 '+count+' / '+rows.length+' 个文件'
+   el('panelError').textContent=''
+  }
   for(const change of changes(proj.files,output.files)){
-   const detail=element('details'),label=element('summary')
-   const count=key=>change.chunks.reduce((a,c)=>a+(c[key]?c.count||0:0),0)
-   label.textContent=change.path+'   +'+count('added')+'   −'+count('removed')
+   const detail=element('details','','review-file'),label=element('summary'),check=element('input')
+   detail.dataset.reviewPath=change.path
+   check.type='checkbox';check.checked=true;check.setAttribute('aria-label','应用 '+change.path)
+   check.onchange=update;check.onclick=e=>e.stopPropagation()
+   label.append(check,element('span',change.path),element('b',lineStats(change.chunks)))
    detail.append(label);detail.open=rows.length===0
+   const code=element('div','','review-code')
    for(const chunk of change.chunks.slice(0,200)){
     const sign=chunk.added?'+ ':chunk.removed?'− ':'  '
-    detail.append(element('pre',sign+chunk.value.slice(0,4500)+(chunk.value.length>4500?'…':''),chunk.added?'plus':chunk.removed?'minus':''))
+    code.append(element('pre',sign+chunk.value.slice(0,4500)+(chunk.value.length>4500?'…':''),chunk.added?'plus':chunk.removed?'minus':''))
    }
-   diff.append(detail)
-   rows.push(change.path)
+   if(change.chunks.length>200)code.append(element('p','后续差异已省略'))
+   detail.append(code);diff.append(detail)
+   rows.push({path:change.path,check})
   }
-  const footer=element('nav')
-  const done=approved=>{el('panel').onclose=null;dismiss();resolve(approved)}
-  el('panel').onclose=()=>{el('panel').onclose=null;resolve(false)}
-  footer.append(button('放弃更改',()=>done(false)),button('应用 '+rows.length+' 个文件',()=>done(true),'primary'))
-  body.append(element('p',output.summary.slice(0,200)),diff,footer)
+  update()
+  footer.append(discard,apply)
+  body.append(element('p',output.summary.slice(0,200)),summary,diff,footer)
  })
 }
 function mine(){
@@ -653,8 +957,8 @@ function setMode(){
  }
  body.append(list)
 }
-function formatted(s){
- const node=element('div','','msg assistant')
+function formatted(s,node=element('div','','msg assistant')){
+ node.replaceChildren()
  for(const [i,part] of s.split('```').entries()){
   if(i%2)node.append(element('pre',part.replace(/^[a-z0-9_-]*\n/i,'')))
   else for(const [j,t] of part.split('**').entries())node.append(j%2?element('strong',t):document.createTextNode(t))
@@ -684,12 +988,7 @@ function gitMenu(){
   for(const [name,cmd] of [['查看状态','git status'],['查看改动','git diff'],['暂存全部','git add .'],['暂存差异','git diff --cached'],['提交记录','git log --oneline']])
    stack.append(button(name,()=>issue(cmd)))
   stack.append(button('提交已暂存文件',()=>askName('提交说明','',msg=>issue("git commit -m '"+msg.replaceAll("'","'\\''")+"'")),'primary'))
-  stack.append(button('导出含 Git 历史的 ZIP',async()=>{
-   const html=repositoryZip(proj.files,proj.repo)
-   if(html.length>4000000)throw Error('仓库过大，请单独导出源码。')
-   const result=await native('saveCopy',{format:'zip',html,destination:'picker',stem:'PocketLab-git-'+Date.now()})
-   if(result==='saved'){dismiss();toast('已导出仓库')}
-  }))
+  stack.append(button('导出含 Git 历史的 ZIP',()=>exportCopy('zip','picker','PocketLab-git-'+Date.now(),true)))
  }else stack.append(button('初始化仓库',()=>issue('git init'),'primary'))
  body.append(element('p','仅在当前项目使用 main 分支。Git 历史单独保存在本机，普通项目 ZIP 不含 .git。'),stack)
 }
@@ -704,6 +1003,7 @@ async function runCommand(cmd){
  if(cmd==='help'){term.lines.push([helpText]);showTerm();return}
  showTerm()
  commandTask=new AbortController()
+ let warning
  const disabled=Array.from(document.querySelectorAll('header button,#tabs button,#shell button:not(#abortCmd),#cmd'))
  disabled.forEach(n=>n.disabled=true)
  el('abortCmd').hidden=false;el('execCmd').hidden=true
@@ -720,12 +1020,18 @@ async function runCommand(cmd){
    if(count||JSON.stringify(result.repo)!==JSON.stringify(proj.repo||{})){
     commandTask.signal.throwIfAborted()
     el('abortCmd').hidden=true
-    await commitProject({files:result.files,repo:result.repo},count?'终端编辑':'')
-    if(count)term.lines.push(['已更新 '+count+' 个文件','dim'])
-   }
-   term.cwd=result.cwd
+    await commitProject({files:result.files,repo:result.repo},count?'终端编辑':'',()=>{
+     term.cwd=result.cwd
+     if(warning)term.lines=term.lines.filter(line=>line!==warning)
+     term.lines.push([count?'已更新 '+count+' 个文件':'已更新本地 Git','dim'])
+     if(warning)showTerm()
+    })
+   }else term.cwd=result.cwd
   }else term.lines.push(['退出码 '+result.code+' · 命令失败，项目改动已放弃。','warn'])
- }catch(e){term.lines.push([commandTask.signal.aborted?'已停止，文件保持不变。':text(e),'warn'])}
+ }catch(e){
+  warning=[commandTask.signal.aborted?'已停止，文件保持不变。':text(e),'warn']
+  term.lines.push(warning)
+ }
  finally{
   term.lines=term.lines.slice(-80)
   commandTask=null;disabled.forEach(n=>n.disabled=false)
@@ -738,15 +1044,39 @@ function setupUI(){
  })
  const viewport=window.visualViewport
  if(viewport){
+  let frameId,height,top
   const resize=()=>{
-   if(viewport.scale!==1)return
-   const keyboard=innerHeight-viewport.height>110
-   el('app').style.height=keyboard?viewport.height+'px':''
-   el('app').style.transform=keyboard&&viewport.offsetTop?'translateY('+viewport.offsetTop+'px)':''
-   document.body.classList.toggle('typing',keyboard)
+   if(frameId!=null)return
+   frameId=requestAnimationFrame(()=>{
+    frameId=null
+    if(viewport.scale!==1)return
+    const style=el('app').style
+    const keyboard=innerHeight-viewport.height>110
+    document.body.classList.toggle('typing',keyboard)
+    if(!keyboard){
+     style.removeProperty('--app-h');style.removeProperty('--vv-top')
+     height=top=undefined
+     return
+    }
+    if(height==null||Math.abs(height-viewport.height)>.5){
+     height=viewport.height;style.setProperty('--app-h',height+'px')
+    }
+    if(top==null||Math.abs(top-viewport.offsetTop)>.5){
+     top=viewport.offsetTop;style.setProperty('--vv-top',top+'px')
+    }
+   })
   }
   viewport.addEventListener('resize',resize)
   viewport.addEventListener('scroll',resize)
+  resize()
+ }
+ document.addEventListener('scroll',e=>{
+  if(e.target.matches?.('.scroll,.cm-scroller')&&e.target.closest('section')?.id===active)
+   el('app').classList.toggle('is-scrolled',e.target.scrollTop>2)
+ },true)
+ for(const b of document.querySelectorAll('#editorKeys button')){
+  b.onpointerdown=e=>e.preventDefault()
+  b.onclick=()=>cm?.key(b.textContent)
  }
  for(const id of ['allProject','heroName','manageApps'])bind(id,projects)
  bind('global',globalSearch);bind('newBtn',newProject)

@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; frame-src 'self' about:; worker-src blob:; base-uri 'none'; form-action 'none'">
 <title>PocketLab</title>
 <style>
@@ -70,6 +70,7 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
 </header>
 <main>
 <section id="desk"><div class="scroll home">
+ <div id="deskAlert" role="alert" hidden></div>
  <div class="row deskTitle"><h1>工作台</h1><button id="allProject">全部项目 {{ChevronRight}}</button></div>
  <div class="hero">
   <svg class="heroArt" viewBox="0 0 184 174" fill="none" aria-hidden="true">
@@ -97,7 +98,7 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
  </div>
  <div class="row cap"><h3>项目文件</h3><button id="allFiles">查看全部 {{ChevronRight}}</button></div>
  <div id="recent" class="sheet"></div>
- <div id="library" hidden><div class="row cap"><h3>我的应用</h3><button id="manageApps">管理 {{ChevronRight}}</button></div>
+ <div id="library" hidden><div class="row cap"><h3>我的应用</h3><button id="exportCurrent">导出 HTML</button><button id="manageApps">管理 {{ChevronRight}}</button></div>
  <div id="apps"></div></div>
  <div class="row cap"><h3>近期任务</h3><button id="openThreads">全部会话 {{ChevronRight}}</button></div>
  <div id="latest" class="sheet"></div>
@@ -112,20 +113,24 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
  <h1 id="welcome"></h1><p id="intro"></p>
  <div id="starters"><button id="idea">{{Timer}}专注计时器</button><button id="explain">{{ScanText}}解读项目</button><button id="mobile">{{Smartphone}}适配手机</button><button id="checkCode">{{ListChecks}}审查代码</button></div>
  </div></div>
+ <div class="jump-anchor"><button id="feedJump" hidden>有新输出 ↓</button></div>
  <div id="working" role="status" hidden></div>
  <div id="composer"><div class="actions"><button id="mode">{{WandSparkles}}<span>智能修改</span>{{ChevronDown}}</button><button id="skillPick">{{Blocks}}<span>技能</span></button></div><textarea id="prompt" rows="2" placeholder="描述功能、提出修改或询问代码…" maxlength="6000" aria-label="编程任务"></textarea>
  <div class="row"><button id="config">{{Cpu}}<span id="profile">配置模型</span>{{ChevronDown}}</button><button id="run" aria-label="发送任务">{{ArrowUp}}</button><button id="stop" aria-label="停止生成" hidden>{{Square}}</button></div></div>
 </section>
 <section id="files" hidden><div id="fileStrip"></div>
- <div class="tools"><button id="explore" aria-label="文件列表">{{Files}}</button><select class="grow" id="fileSelect" aria-label="当前文件"></select><button id="undo" aria-label="撤销">{{Undo2}}</button><button id="redo" aria-label="重做">{{Redo2}}</button><button id="search" aria-label="查找">{{Search}}</button></div>
+ <div class="tools" role="toolbar" aria-label="文件与编辑"><button id="explore" aria-label="文件列表">{{Files}}</button><select class="grow" id="fileSelect" aria-label="当前文件"></select><button id="undo" aria-label="撤销">{{Undo2}}</button><button id="redo" aria-label="重做">{{Redo2}}</button><button id="search" aria-label="查找">{{Search}}</button></div>
  <div id="editor"></div>
- <div class="tools"><span class="grow" id="fileStatus"></span><button id="editAI">{{Sparkles}}提问</button><button id="newfile">{{FilePlus2}}文件</button><button id="play" class="accent">{{Play}}运行</button></div>
+ <div id="editorKeys" role="toolbar" aria-label="编程快捷键">
+  <button>Tab</button><button>{</button><button>}</button><button>(</button><button>)</button><button>;</button><button aria-label="光标左移">←</button><button aria-label="光标右移">→</button>
+ </div>
+ <div class="tools" role="toolbar" aria-label="开发操作"><span class="grow" id="fileStatus" data-state="saved"></span><button id="editAI" aria-label="提问">{{Sparkles}}<span class="btnLabel">提问</span></button><button id="newfile" aria-label="新建文件">{{FilePlus2}}<span class="btnLabel">文件</span></button><button id="play" class="primary" aria-label="运行">{{Play}}<span class="btnLabel">运行</span></button></div>
 </section>
 <section id="preview" hidden>
- <div class="tools"><button id="backEdit">{{Code2}}</button><span id="viewTitle" class="grow">index.html</span><button id="restart">{{RotateCw}}重载</button><button id="terminal">{{Terminal}}控制台</button></div>
+ <div class="tools"><button id="backEdit" aria-label="返回编辑器">{{Code2}}</button><span id="viewTitle" class="grow">index.html</span><button id="restart">{{RotateCw}}重载</button><button id="terminal">{{Terminal}}控制台</button></div>
  <div id="view"></div><div id="console" hidden><div class="scroll" id="logs"></div><form id="repl">❯<input id="expression" placeholder="输入 JavaScript" spellcheck="false" autocapitalize="off" autocomplete="off"><button aria-label="执行">{{CornerDownLeft}}</button></form></div>
 </section>
-<section id="versions" hidden><div class="scroll padded"><div class="row"><h2>版本记录</h2><button id="gitVersions">{{GitBranch}} Git</button></div><p>每个项目保留最近 10 个修改前的版本。选择任一版本对比或恢复。</p><div id="snapshots" class="list"></div></div></section>
+<section id="versions" hidden><div class="scroll padded"><div class="row"><h2>版本记录</h2><button id="gitVersions">{{GitBranch}} Git</button></div><div class="row cap"><h3>发布快照</h3><button id="publish">发布当前版本</button></div><div id="published" class="list"></div><h3>开发版历史</h3><p>每个项目保留最近 10 个修改前的版本。选择任一版本对比或恢复。</p><div id="snapshots" class="list"></div></div></section>
 <section id="shell" hidden>
  <div class="row ribbon"><button id="shellGit">{{GitBranch}}<span id="shellBranch">Git</span></button><div class="actions"><button id="cmdHistory" aria-label="历史命令">{{History}}</button><button id="clearCmd" aria-label="清屏">{{Eraser}}</button><button id="shellHelp" aria-label="终端帮助">{{CircleHelp}}</button></div></div>
  <div id="termOut" class="scroll"></div>
