@@ -1,0 +1,35 @@
+name: PocketLab unsigned IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check JavaScript and workspace
+        run: |
+          node --test Tests/*.cjs
+          cat App/Workspace.swift Tests/Storage.swift > "$RUNNER_TEMP/verify.swift"
+          swift "$RUNNER_TEMP/verify.swift"
+      - name: Build iPhone app and verify archive
+        run: bash Scripts/device.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketLab-iPhone-unsigned
+          path: dist/PocketLab-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check simulator build
+        run: |
+          xcodebuild -project PocketLab.xcodeproj -target PocketLab -configuration Debug \
+            -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/out" build
+          ditto -c -k --keepParent "$RUNNER_TEMP/out/PocketLab.app" simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketLab-iOS-simulator
+          path: simulator.zip

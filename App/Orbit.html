@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星尘巡游</title>
+<style>
+:root{--accent:#92efc1}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at top,#1d2e40,transparent 66%),#0a101d;color:#f2f5ff;font:16px system-ui;text-align:center;min-height:100dvh;display:grid;place-items:center;touch-action:none;user-select:none}
+main{width:min(89vw,57dvh,460px)}
+header,footer{display:flex;align-items:center;justify-content:space-between}
+header{margin:0 0 18px}
+small{font:bold 10px monospace;letter-spacing:3px;color:var(--accent)}
+h1{font-size:25px;margin:3px 0 0;letter-spacing:2px}
+output{font:38px ui-monospace,monospace;font-variant-numeric:tabular-nums;color:var(--accent)}
+canvas{display:block;width:100%;background:#0b1423;border:1px solid #344354;border-radius:20px;box-shadow:0 18px 55px #03071166}
+footer{font-size:13px;color:#acbcd2;margin:20px 0}
+button{background:var(--accent);border:0;padding:13px 24px;font:bold 15px system-ui;border-radius:25px;color:#102936}
+</style></head>
+<body><main>
+<header><div style="text-align:left"><small>ORBIT / 01</small><h1>星尘巡游</h1></div><output>00</output></header>
+<canvas width="720" height="720" aria-label="滑动或用方向键收集星星"></canvas>
+<footer><span>滑动或按方向键转弯</span><button>开始</button></footer>
+</main>
+<script>
+const board=document.querySelector('canvas'),g=board.getContext('2d'),button=document.querySelector('button'),score=document.querySelector('output');
+const accent=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+let trail,dir,next,food,timer,over,touch;
+function reset(){
+ trail=[[8,9],[7,9],[6,9],[5,9],[4,9]];dir=next=[1,0];food=[13,9];over=false;paint()
+}
+function paint(){
+ score.textContent=String(trail.length-5).padStart(2,'0');
+ g.clearRect(0,0,720,720);
+ for(let y=20;y<720;y+=40)for(let x=20;x<720;x+=40){
+ g.fillStyle='#314157';g.beginPath();g.arc(x,y,2,0,7);g.fill()}
+ if(food){
+ g.save();g.translate(food[0]*40+20,food[1]*40+20);g.fillStyle=g.shadowColor='#ffbb74';g.shadowBlur=24;
+ g.beginPath();for(let k=0;k<8;k++){let r=k%2?7:21;g.lineTo(Math.cos(k*Math.PI/4)*r,Math.sin(k*Math.PI/4)*r)}g.fill();g.restore()}
+ trail.forEach(([x,y],i)=>{
+ g.fillStyle=accent;g.globalAlpha=1-.72*i/trail.length;g.beginPath();g.roundRect(x*40+2,y*40+2,36,36,13);g.fill();g.globalAlpha=1;
+ if(i===0)for(let k of [-1,1]){g.fillStyle='#142734';g.beginPath();g.arc(x*40+20+dir[0]*7+dir[1]*k*8,y*40+20+dir[1]*7+dir[0]*k*8,3.6,0,7);g.fill()}
+ })
+}
+function stop(label){clearInterval(timer);timer=null;button.textContent=label}
+function tick(){
+ dir=next;
+ let x=(trail[0][0]+dir[0]+18)%18,y=(trail[0][1]+dir[1]+18)%18;
+ let hit=food[0]===x&&food[1]===y;
+ if(trail.slice(0,hit?trail.length:-1).some(([a,b])=>a===x&&b===y)){over=true;stop('再来一局');return}
+ trail.unshift([x,y]);if(!hit)trail.pop();
+ else{
+ let free=[];for(let j=0;j<18;j++)for(let i=0;i<18;i++)if(!trail.some(([a,b])=>a===i&&b===j))free.push([i,j]);
+ food=free[Math.floor(Math.random()*free.length)];if(!food){over=true;stop('通关 · 重玩')}
+ }
+ paint()
+}
+button.onclick=()=>{if(timer){stop('继续');return}if(over)reset();timer=setInterval(tick,185);button.textContent='暂停'}
+function turn(v){if(v&&timer&&v[0]*dir[0]+v[1]*dir[1]===0)next=v}
+document.onkeydown=e=>turn(({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]})[e.key])
+document.ontouchstart=e=>{touch=e.touches[0]}
+document.ontouchend=e=>{
+ if(!touch)return;
+ let x=e.changedTouches[0].clientX-touch.clientX,y=e.changedTouches[0].clientY-touch.clientY;
+ if(Math.max(Math.abs(x),Math.abs(y))>12)turn(Math.abs(x)>Math.abs(y)?[Math.sign(x),0]:[0,Math.sign(y)])
+}
+document.onvisibilitychange=()=>{if(document.hidden&&timer)stop('继续')}
+reset()
+</script></body></html>

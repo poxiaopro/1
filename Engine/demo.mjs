@@ -1,0 +1,10 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+const read=path=>readFileSync(path,'utf8')
+const inline=s=>JSON.stringify(s).replaceAll('<','\\u003c')
+const prefix=read('App/PageView.swift').split('let prefix = """')[1].split('"""')[0].trim()
+const html=read('Engine/demo.template.html')
+ .replace('/*ENGINE*/',()=>read('App/agent.js'))
+ .replace('/*SAMPLE*/',()=>inline(read('App/Orbit.html')))
+ .replace('/*PREFIX*/',()=>inline(prefix))
+ .replace('/*LICENSE*/',()=>inline(read('Engine/upstream/LICENSE')+'\n'+read('Engine/upstream/NOTICE.md')))
+writeFileSync('PocketLab.html',html)

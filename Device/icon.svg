@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="720" height="720" viewBox="0 -5 184 184" fill="none">
+<defs><linearGradient id="base" x1="0" x2="0.7" y1="0" y2="1"><stop stop-color="#454098"/><stop offset="1" stop-color="#120f33"/></linearGradient></defs>
+<rect y="-5" width="184" height="184" fill="url(#base)"/>
+   <defs>
+    <linearGradient id="beam" x1="0" x2=".9" y1="0" y2="1"><stop stop-color="#ebfaff"/><stop offset=".43" stop-color="#99baff"/><stop offset="1" stop-color="#9c74ff"/></linearGradient>
+    <linearGradient id="side" x1="0" x2="1"><stop stop-color="#675af1"/><stop offset=".46" stop-color="#a1cdff"/><stop offset=".6" stop-color="#4841c2"/><stop offset="1" stop-color="#31219a"/></linearGradient>
+    <linearGradient id="plate" x1="0" x2=".8" y1="0" y2="1"><stop stop-color="#ceebff" stop-opacity=".63"/><stop offset="1" stop-color="#5342e1" stop-opacity=".77"/></linearGradient>
+    <g id="tile"><path d="M16 58v8q0 5 7 9l58 30q10 6 20 0l60-32q7-4 7-9v-8L99 24 16 58Z" fill="url(#side)" stroke="#8fa1ff"/>
+     <path d="M22 50 82 18q10-5 20 0l60 31q12 6 0 13l-60 33q-10 5-20 0L22 64q-13-7 0-14Z" fill="url(#plate)" stroke="url(#beam)" stroke-width="1.7"/>
+    </g>
+   </defs>
+   <use xlink:href="#tile" y="51" opacity=".42"/><use xlink:href="#tile" y="27" opacity=".78"/><use xlink:href="#tile"/>
+   <g stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="m77 48-18 9 16 9m33-19 17 9-17 10M101 41 84 72"/></g>
+   <path fill="#e9fbff" d="M151 11l2.6 8.4 8.4 2.6-8.4 2.6L151 33l-2.6-8.4L140 22l8.4-2.6ZM35 116l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z"/>
+  </svg>

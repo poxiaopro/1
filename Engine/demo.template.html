@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketLab · 本地改码演示</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080e19;color:#eef3ff;font:15px system-ui}
+main{width:min(100%,580px);margin:auto;padding:18px 18px 30px}
+header,nav,section{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{font:bold 22px system-ui;letter-spacing:-.8px}
+small{font:12px system-ui;letter-spacing:0;color:#94efc2}
+p{line-height:1.6;font-size:13px;color:#a9b5ca}
+iframe{border:0;width:100%;height:min(63dvh,600px);display:block;border-radius:22px;background:#0a101d}
+button,a{font:600 14px system-ui;display:inline-block;border:none;padding:13px;border-radius:15px;color:#eff5ff;background:#1c293e;cursor:pointer;text-decoration:none}
+#edit{flex:1;background:#9cecc8;color:#0b252a}
+section{font:12px monospace;color:#a9b5ca;margin:16px 0 10px}
+details{color:#b6c4dc;margin-top:16px;font-size:13px}
+pre{white-space:pre-wrap;word-break:break-word;max-height:44vh;overflow:auto}
+</style>
+<main>
+<header>PocketLab <small>● 离线演示</small></header>
+<p>这是固定样例，未调用模型。点击下方按钮，用 ZCode 补丁工具改写配色并重载预览，游戏会重新开始。</p>
+<iframe sandbox="allow-scripts" title="网页预览"></iframe>
+<section><span>index.html</span><span id="log" role="status"></span></section>
+<nav><button id="edit">换成紫色</button><a download="index.html">保存 HTML</a></nav>
+<details><summary>查看当前源码</summary><pre id="source"></pre></details>
+<details><summary>开源声明 · ZCode 82a618d</summary><pre id="license"></pre></details>
+</main>
+<script>
+/*ENGINE*/
+const sample=/*SAMPLE*/, prefix=/*PREFIX*/
+document.querySelector('#license').textContent=/*LICENSE*/
+const edit=document.querySelector('#edit'), log=document.querySelector('#log'), link=document.querySelector('a')
+const send=(action,data)=>{const result=JSON.parse(Pocket.step(action,JSON.stringify(data))); if(result.error)throw Error(result.error); return result}
+let source='',url
+function render(){
+ try{
+ const green=source.includes('--accent:#92efc1')
+ const old=green?'#92efc1':'#c0abff', next=green?'#c0abff':'#92efc1'
+ const name=source?'apply_patch':'write_html'
+ const args=source?{patch:'*** Begin Patch\n*** Update File: index.html\n@@\n-:root{--accent:'+old+'}\n+:root{--accent:'+next+'}\n*** End Patch'}:{html:sample}
+ send('start',{source,model:'fixture',prompt:name,id:'local'})
+ send('reply',{choices:[{message:{tool_calls:[{id:'change',type:'function',function:{name,arguments:JSON.stringify(args)}}]}}]})
+ const final=send('reply',{choices:[{message:{content:'完成'}}]})
+ source=final.html
+ document.querySelector('iframe').srcdoc=prefix+source
+ document.querySelector('#source').textContent=source
+ if(url)URL.revokeObjectURL(url)
+ link.href=url=URL.createObjectURL(new Blob([source],{type:'text/html;charset=utf-8'}))
+ log.textContent=name+' ✓'
+ edit.textContent=green?'换回薄荷绿':'换成紫色'
+ }catch(e){log.textContent=e.message}
+}
+edit.onclick=render
+render()
+</script>
+</html>

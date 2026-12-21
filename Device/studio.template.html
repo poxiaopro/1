@@ -1,0 +1,168 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; frame-src 'self' about:; worker-src blob:; base-uri 'none'; form-action 'none'">
+<title>PocketLab</title>
+<style>
+:root{color-scheme:dark;--bg:#0d1119;--paper:#161d28;--line:#283342;--a:#91efc6;--b:#a2b4ff;--dim:#9daabb;--ink:#f0f4fb;--warn:#ffb585;font:15px/1.5 -apple-system,system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;overscroll-behavior:none}body,html{height:100%;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100%;max-width:1000px;margin:auto}header,nav,.row,.tools,.actions{display:flex;align-items:center;gap:9px}header,nav,.row{justify-content:space-between}
+header{height:64px;border-bottom:1px solid var(--line);padding:0 13px 0 18px;flex:none}
+button,input,textarea,select{font:inherit;color:inherit}button{background:transparent;border:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:41px;color:var(--ink);padding:8px 11px;font-weight:530;border-radius:12px;cursor:pointer;touch-action:manipulation;white-space:nowrap}button:active{background:#263449;transform:scale(.98)}button:disabled{opacity:.45;pointer-events:none}svg{width:19px;height:19px;flex:none;stroke-width:1.8}
+#project{max-width:70%;padding:0;min-width:0;text-align:left;gap:10px}
+#project>svg:first-child{width:35px;height:35px;padding:7px;background:#1b3733;border-radius:11px;color:var(--a)}
+#project>svg:last-child{width:15px;color:var(--dim)}
+#project span{text-overflow:ellipsis;overflow:hidden;font-size:17px;font-weight:650}
+.icon{padding:8px 10px}header .actions{gap:0}header .icon svg{width:21px;height:21px}header #saveTop{color:var(--a)}
+[hidden]{display:none!important}.dim,p,small{color:var(--dim)}p{line-height:1.65;font-size:14px;margin:8px 0}h1,h2,h3{margin:0;line-height:1.35;letter-spacing:-.03em}h2{font-size:20px;margin-bottom:16px}h3{font-size:17px}
+main{flex:1;min-height:0;position:relative}main>section{display:flex;flex-direction:column;height:100%}.scroll{overflow:auto;min-height:0;flex:1;overscroll-behavior:contain}
+#feed{display:flex;flex-direction:column;gap:16px;padding:20px 17px}
+#feed>*{flex:none}#start{margin:auto 0;align-self:center;text-align:center;max-width:400px}#start h1{font-size:25px;letter-spacing:-1px}#start p{margin:8px auto 16px;max-width:290px}
+.art{position:relative;width:180px;height:106px;margin:0 auto 12px;background:radial-gradient(ellipse 55% 48%,#193732,transparent)}
+.art svg{width:100%;height:100%}#starters{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#starters button{background:#161e29;border:1px solid #263141;padding:8px 12px;font-size:14px;min-height:46px}
+#starters svg{color:var(--a);width:17px}#starters button:nth-child(2n) svg{color:var(--b)}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;user-select:text}
+.user{align-self:flex-end;background:#223841;padding:11px 15px;border-radius:18px 18px 4px 18px;max-width:92%}
+.assistant{padding:0 2px}#feed .assistant:before{content:"✦  PocketLab";font-size:13px;font-weight:650;display:block;color:var(--a);margin-bottom:7px}
+.trace{font:12px/1.7 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;margin-top:8px}
+#composer{margin:8px 14px 12px;border:1px solid #354253;background:#161e2a;border-radius:20px;padding:12px 12px 9px;box-shadow:0 4px 20px #0002}
+#composer:focus-within{border-color:#5f968c}#prompt{display:block;background:transparent;resize:none;width:100%;height:56px;max-height:130px;outline:0;border:none;padding:1px 3px;font-size:16px}
+input::placeholder,textarea::placeholder{color:#8694a7}
+#config{min-width:0;padding:4px;min-height:36px;color:var(--dim);font-size:13px}#config span{overflow:hidden;text-overflow:ellipsis}#config svg{width:16px}#config.plain{color:var(--warn)}
+.primary,#run{background:var(--a);color:#0b2b21;font-weight:650}#run,#stop{width:39px;min-height:39px;padding:0;border-radius:13px}#run svg{width:22px;stroke-width:2.4}#stop{background:var(--warn);color:#111}
+nav{border-top:1px solid var(--line);padding:5px 9px;flex:none;gap:0}nav button{flex:1;font-size:11px;flex-direction:column;gap:3px;color:var(--dim);padding:6px 0}nav button svg{width:21px;height:21px}nav .on{color:var(--a)}
+.soft,.tools button{background:#202a39}.small{font-size:13px;min-height:35px;padding:6px 10px}.small svg{width:15px}
+.tools{min-height:51px;flex:none;padding:6px 12px;border-bottom:1px solid var(--line);gap:5px}
+.tools button{min-height:36px;border-radius:9px;font-size:13px;padding:6px 9px}.tools .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tools .accent{color:var(--a)}.tools select{max-width:100%;background:#202a39;border:0;border-radius:9px;padding:8px 6px;font-size:14px}
+#editor{min-height:0;flex:1;font-size:14px}.cm-editor{height:100%}.cm-editor .cm-scroller{font:14px/1.65 ui-monospace,Menlo,monospace}.cm-editor .cm-content{padding:12px 0}.cm-editor .cm-gutters,.cm-editor{background:#101620!important}.cm-editor .cm-gutters{border:none!important}
+#view{position:relative;flex:1;min-height:0;background:white}iframe{display:block;width:100%;height:100%;border:0;color-scheme:light}
+#console{height:38%;display:flex;flex-direction:column;border-top:1px solid var(--line)}
+#logs{padding:8px 14px;font:13px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+#repl{display:flex;align-items:center;gap:6px;border-top:1px solid var(--line);padding:4px 12px;color:var(--a)}
+#expression{min-width:0;flex:1;background:transparent;border:0;font:16px monospace;outline:0}
+#previewError{color:#8c240f;padding:20px;overflow-wrap:anywhere;white-space:pre-wrap}
+.padded{padding:16px}dialog{background:var(--paper);color:var(--ink);border-radius:23px;border:1px solid #354153;padding:21px;width:min(92vw,490px);max-height:90dvh;overflow:auto}
+dialog::backdrop{background:#030710bf;backdrop-filter:blur(5px)}
+dialog nav{padding:18px 0 0;border:none;gap:10px}dialog nav button{font-size:15px;min-height:45px;font-weight:600;flex-direction:row;background:#243040;color:var(--ink)}
+dialog label{font-size:14px;color:#c8d2df}dialog input:not([type=checkbox]),dialog select{display:block;padding:12px 11px;border-radius:12px;background:var(--bg);border:1px solid var(--line);width:100%;font-size:16px;color:var(--ink);margin:6px 0 12px;outline:none}dialog input:focus{border-color:var(--a)!important}
+dialog .stack{display:grid;gap:8px;margin-top:15px}
+#settings p,#check p{overflow-wrap:anywhere}#target{font-size:12px}
+#risk,#plainWarning,.err,#error,.warn{color:var(--warn)}#yes.plain{background:var(--warn)}
+.remember{display:flex;align-items:center;gap:8px}.remember input{width:19px;height:19px;accent-color:var(--a)}
+.list{display:flex;gap:8px;flex-direction:column;margin:10px 0}
+.list button{min-width:0;width:100%;background:#1d2736;border:1px solid var(--line);padding:14px;text-align:left;white-space:normal;justify-content:flex-start;overflow-wrap:anywhere}
+.list button.current{color:var(--a);border-color:#4b8877}
+.list button span{flex:1;min-width:0}.list small{display:block;font-weight:400;font-size:12px;margin-top:4px}
+#toast{position:fixed;left:50%;transform:translateX(-50%);top:70px;pointer-events:none;border:1px solid #477169;background:#172e2b;color:#c7ffea;z-index:50;padding:10px 16px;border-radius:14px;max-width:92%;width:max-content;overflow-wrap:anywhere}
+#toast.err{color:#ffe8d8;background:#49271c;border-color:#684131}
+#diff{font:12px/1.55 ui-monospace,monospace;overflow:auto;max-height:50vh}#diff pre{margin:0;padding:2px 6px;white-space:pre-wrap;overflow-wrap:anywhere}#diff h3{font:600 14px monospace;margin:13px 0}
+.plus{background:#14392e;color:#a0f2ce}.minus{background:#41232b;color:#ffb4b2}
+#working{font-size:13px;color:var(--a);padding:7px 17px;overflow-wrap:anywhere}
+@media(max-height:610px){.art{display:none}#start h1{font-size:20px}#feed{padding:12px}header{height:49px}#composer{margin:6px 12px}#prompt{height:40px}}
+@media(max-width:365px){.tools{padding:6px;gap:4px}.tools button{padding:6px 7px}header{padding:0 8px}#starters button{font-size:13px;padding:7px}.brand{font-size:14px}}
+/*SKIN*/
+</style></head>
+<body><div id="app">
+<header>
+ <button id="project" aria-label="项目列表"><span class="mark">{{Layers}}</span><span id="title">PocketLab</span>{{ChevronsUpDown}}</button>
+ <div class="actions"><button id="add" aria-label="新建项目" class="icon">{{Plus}}</button><button id="saveTop">{{Save}}保存</button></div>
+</header>
+<main>
+<section id="desk"><div class="scroll home">
+ <div class="row deskTitle"><h1>工作台</h1><button id="allProject">全部项目 {{ChevronRight}}</button></div>
+ <div class="hero">
+  <svg class="heroArt" viewBox="0 0 184 174" fill="none" aria-hidden="true">
+   <defs>
+    <linearGradient id="beam" x1="0" x2=".9" y1="0" y2="1"><stop stop-color="#ebfaff"/><stop offset=".43" stop-color="#99baff"/><stop offset="1" stop-color="#9c74ff"/></linearGradient>
+    <linearGradient id="side" x1="0" x2="1"><stop stop-color="#675af1"/><stop offset=".46" stop-color="#a1cdff"/><stop offset=".6" stop-color="#4841c2"/><stop offset="1" stop-color="#31219a"/></linearGradient>
+    <linearGradient id="plate" x1="0" x2=".8" y1="0" y2="1"><stop stop-color="#ceebff" stop-opacity=".63"/><stop offset="1" stop-color="#5342e1" stop-opacity=".77"/></linearGradient>
+    <g id="tile"><path d="M16 58v8q0 5 7 9l58 30q10 6 20 0l60-32q7-4 7-9v-8L99 24 16 58Z" fill="url(#side)" stroke="#8fa1ff"/>
+     <path d="M22 50 82 18q10-5 20 0l60 31q12 6 0 13l-60 33q-10 5-20 0L22 64q-13-7 0-14Z" fill="url(#plate)" stroke="url(#beam)" stroke-width="1.7"/>
+    </g>
+   </defs>
+   <use href="#tile" y="51" opacity=".42"/><use href="#tile" y="27" opacity=".78"/><use href="#tile"/>
+   <g stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="m77 48-18 9 16 9m33-19 17 9-17 10M101 41 84 72"/></g>
+   <path fill="#e9fbff" d="M151 11l2.6 8.4 8.4 2.6-8.4 2.6L151 33l-2.6-8.4L140 22l8.4-2.6ZM35 116l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z"/>
+  </svg>
+  <div class="eyebrow"><i></i>当前项目</div>
+  <button id="heroName"></button><div id="meta"></div>
+  <div class="actions"><button id="quickChat">{{Sparkles}}智能体</button><button id="quickPreview">{{Play}}运行</button></div>
+ </div>
+ <div class="quick">
+  <button id="newBtn"><span>{{FolderPlus}}</span>新建项目</button>
+  <button id="import"><span>{{Import}}</span>导入文件</button>
+  <button id="global"><span>{{Search}}</span>全局搜索</button>
+  <button id="history"><span>{{History}}</span>版本记录</button>
+ </div>
+ <div class="row cap"><h3>项目文件</h3><button id="allFiles">查看全部 {{ChevronRight}}</button></div>
+ <div id="recent" class="sheet"></div>
+ <div id="library" hidden><div class="row cap"><h3>我的应用</h3><button id="manageApps">管理 {{ChevronRight}}</button></div>
+ <div id="apps"></div></div>
+ <div class="row cap"><h3>近期任务</h3><button id="openThreads">全部会话 {{ChevronRight}}</button></div>
+ <div id="latest" class="sheet"></div>
+ <div class="row cap"><h3>本地开发</h3></div>
+ <div class="sheet"><button id="gitBtn">{{GitBranch}}<span>Git 仓库<small id="branch"></small></span>{{ChevronRight}}</button>
+ <button id="demo">{{Gamepad2}}<span>星尘巡游<small>创建独立示例项目</small></span>{{Play}}</button></div>
+</div></section>
+<section id="chat">
+ <div class="row ribbon"><button id="threads">{{MessagesSquare}}<span id="threadTitle">新对话</span>{{ChevronDown}}</button><button id="newThread">{{SquarePen}}新会话</button></div>
+ <div id="feed" class="scroll"><div id="start">
+ <div class="aiOrb">{{Sparkles}}</div>
+ <h1 id="welcome"></h1><p id="intro"></p>
+ <div id="starters"><button id="idea">{{Timer}}专注计时器</button><button id="explain">{{ScanText}}解读项目</button><button id="mobile">{{Smartphone}}适配手机</button><button id="checkCode">{{ListChecks}}审查代码</button></div>
+ </div></div>
+ <div id="working" role="status" hidden></div>
+ <div id="composer"><div class="actions"><button id="mode">{{WandSparkles}}<span>智能修改</span>{{ChevronDown}}</button><button id="skillPick">{{Blocks}}<span>技能</span></button></div><textarea id="prompt" rows="2" placeholder="描述功能、提出修改或询问代码…" maxlength="6000" aria-label="编程任务"></textarea>
+ <div class="row"><button id="config">{{Cpu}}<span id="profile">配置模型</span>{{ChevronDown}}</button><button id="run" aria-label="发送任务">{{ArrowUp}}</button><button id="stop" aria-label="停止生成" hidden>{{Square}}</button></div></div>
+</section>
+<section id="files" hidden><div id="fileStrip"></div>
+ <div class="tools"><button id="explore" aria-label="文件列表">{{Files}}</button><select class="grow" id="fileSelect" aria-label="当前文件"></select><button id="undo" aria-label="撤销">{{Undo2}}</button><button id="redo" aria-label="重做">{{Redo2}}</button><button id="search" aria-label="查找">{{Search}}</button></div>
+ <div id="editor"></div>
+ <div class="tools"><span class="grow" id="fileStatus"></span><button id="editAI">{{Sparkles}}提问</button><button id="newfile">{{FilePlus2}}文件</button><button id="play" class="accent">{{Play}}运行</button></div>
+</section>
+<section id="preview" hidden>
+ <div class="tools"><button id="backEdit">{{Code2}}</button><span id="viewTitle" class="grow">index.html</span><button id="restart">{{RotateCw}}重载</button><button id="terminal">{{Terminal}}控制台</button></div>
+ <div id="view"></div><div id="console" hidden><div class="scroll" id="logs"></div><form id="repl">❯<input id="expression" placeholder="输入 JavaScript" spellcheck="false" autocapitalize="off" autocomplete="off"><button aria-label="执行">{{CornerDownLeft}}</button></form></div>
+</section>
+<section id="versions" hidden><div class="scroll padded"><div class="row"><h2>版本记录</h2><button id="gitVersions">{{GitBranch}} Git</button></div><p>每个项目保留最近 10 个修改前的版本。选择任一版本对比或恢复。</p><div id="snapshots" class="list"></div></div></section>
+<section id="shell" hidden>
+ <div class="row ribbon"><button id="shellGit">{{GitBranch}}<span id="shellBranch">Git</span></button><div class="actions"><button id="cmdHistory" aria-label="历史命令">{{History}}</button><button id="clearCmd" aria-label="清屏">{{Eraser}}</button><button id="shellHelp" aria-label="终端帮助">{{CircleHelp}}</button></div></div>
+ <div id="termOut" class="scroll"></div>
+ <div id="cmdStrip"><button>ls -la</button><button>tree</button><button>git status</button><button>git log</button><button>help</button></div>
+ <form id="cmdForm"><span>❯</span><input id="cmd" placeholder="在 /work 执行命令" autocorrect="off" autocapitalize="off" spellcheck="false" autocomplete="off" enterkeyhint="send"><button id="execCmd" aria-label="执行命令">{{CornerDownLeft}}</button><button id="abortCmd" type="button" hidden>停止</button></form>
+</section>
+<section id="mine" hidden><div class="scroll home">
+ <h1>我的</h1>
+ <div class="row identity"><span class="mark">{{Layers}}</span><div><strong>PocketLab</strong><small id="summary"></small></div><small>v0.3.0</small></div>
+ <div class="cap"><h3>智能体</h3></div>
+ <div class="sheet">
+  <button id="providers">{{Cpu}}<span>模型与供应商<small id="currentModel"></small></span>{{ChevronRight}}</button>
+  <button id="skills">{{Blocks}}<span>技能库<small id="skillCount"></small></span>{{ChevronRight}}</button>
+  <button id="review">{{FileCheck2}}<span>写入前审阅更改</span><i class="switch"></i></button>
+ </div>
+ <div class="cap"><h3>偏好设置</h3></div>
+ <div class="sheet">
+  <button id="appearance">{{Palette}}<span>外观与主题</span><small id="themeName"></small>{{ChevronRight}}</button>
+  <button id="buzz">{{Vibrate}}<span>轻触反馈</span><i class="switch"></i></button>
+  <button id="about">{{Info}}<span>使用说明与隐私</span>{{ChevronRight}}</button>
+ </div>
+</div></section>
+</main>
+<nav id="tabs"><button data-tab="desk">{{LayoutGrid}}工作台</button><button data-tab="chat">{{Sparkles}}智能体</button><button data-tab="files">{{Code2}}编辑器</button><button data-tab="shell">{{Terminal}}终端</button><button data-tab="mine">{{UserRound}}我的</button></nav>
+</div>
+<input type="file" id="upload" accept=".html,.js,.css,.json,.md,.txt,.zip" multiple hidden>
+<div id="toast" role="status" hidden></div>
+<dialog id="panel"><div class="row"><h3 id="panelTitle"></h3><button id="closePanel" aria-label="关闭">{{X}}</button></div><div id="panelBody"></div><p class="err" id="panelError"></p></dialog>
+<dialog id="settings">
+<h2>模型设置</h2><label>配置名称<input id="nickname" placeholder="例如，局域网模型" maxlength="40"></label>
+<label>接口地址 · Chat Completions<input type="url" id="address" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="http://192.168.1.20:3000/v1"></label>
+<p id="target"></p>
+<p id="plainWarning" hidden>HTTP 不加密。请仅在可信内网或受保护的 VPN 内使用，建议为网关配置单独的限额密钥。</p>
+<label>模型 ID<input id="model" placeholder="填写服务商提供的模型名称" spellcheck="false" autocorrect="off" autocapitalize="off"></label>
+<label>API Key<input id="key" type="password" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+<p>使用支持工具调用的模型。请只连接可信网关。</p>
+<label class="remember"><input type="checkbox" id="remember">将设置和密钥保存在本机钥匙串</label><p id="error" role="alert"></p>
+<nav><button id="discard">取消</button><button class="primary" id="save">保存设置</button></nav></dialog>
+<dialog id="check"><h2 id="question"></h2><p id="risk" hidden>API Key、任务和网页源码都会明文传输，沿途可能被读取或篡改。请确认这是你信任的网关和网络。</p><p id="detail" style="overflow-wrap:anywhere"></p><nav><button id="no">取消</button><button id="yes" class="primary">继续</button></nav></dialog>
+<script>/*BUNDLE*/</script></body></html>
