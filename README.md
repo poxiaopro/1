@@ -1,18 +1,20 @@
-# PocketLab 1.0 · P1
+# PocketLab 1.0 · P2A
 
 新工程入口为 [ios/project.yml](ios/project.yml)。[构建工作流](.github/workflows/build-ipa.yml) 在 macos-26 上生成 `PocketLab-1.0.0-unsigned.ipa` 和 SHA-256 校验文件。可通过 Actions → PocketLab 1.0 unsigned IPA → Run workflow 触发。工作流不需要开发者证书。安装前需另行签名。
 
-P1 启动一个常驻 Node 24 监督者。顶部状态条显示健康检查结果，重启按钮只替换引擎 Worker。五栏页面沿用 [Device](Device/README.md) 的工作区格式、浏览器终端和预览。原生终端、Git RPC、密钥管理与导出留待后续接入。
+P1 启动一个常驻 Node 24 监督者。顶部状态条显示健康检查结果，重启按钮只替换引擎 Worker。五栏页面沿用 [Device](Device/README.md) 的工作区格式、浏览器终端和预览。[P2A 引擎接口与构建说明](P2A.md) 覆盖 ZCode、终端、Git、预览和导出。五栏 WebUI 切换到这些接口留给下一阶段。
 
 在 macOS 上用 Node 24.24.0 执行以下检查。同步生成的 WebUI 和 nodejs-project 目录不提交。
 
 ```sh
 npm ci --ignore-scripts
 npm test
-node --test engine/test/supervisor.test.mjs engine/test/root.test.mjs
+(cd engine && npm ci --ignore-scripts)
+node --test engine/test/*.test.mjs
 (cd Device && node test-shell.mjs)
 node scripts/sync-webui.mjs
-bash scripts/build-engine.sh
+node scripts/build-zcode-core.mjs
+bash scripts/build-engine.sh --installed
 ```
 
 两份旧目录已迁到 `legacy/Engine` 和 `legacy/Scripts`，避免在不区分大小写的卷上与新运行时冲突。根目录的 `App/`、`PocketLab.xcodeproj` 只用于旧原型。移植的原生内核、兼容模块及构建脚本来自 imsai-sh/fish-pocket，保留 [MIT 许可](native/LICENSE-MIT)。固定的 NodeMobile 源码配方只用于校验发布文件指纹，CI 不执行源码编译。

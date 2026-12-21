@@ -25,6 +25,23 @@ enum EnginePaths {
         guard dsh_root_install(root.path, Bundle.main.bundlePath, NSHomeDirectory()) == 0 else {
             throw CocoaError(.fileWriteUnknown)
         }
+        // Library sits outside DshRoot. Stage a read-only input for the
+        // explicit migrate-legacy request, leaving the P1 library untouched.
+        let library = URL.libraryDirectory.appending(path: "PocketLab-projects.json")
+        if fm.fileExists(atPath: library.path) {
+            let attrs = try fm.attributesOfItem(atPath: library.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileReadInvalidFileName)
+            }
+            var input = real(shared + "/pocketlab-legacy.json")
+            try Data(contentsOf: library, options: .mappedIfSafe).write(to: input, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o400,
+                                  .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                 ofItemAtPath: input.path)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try input.setResourceValues(values)
+        }
         for url in [state, recovery] where fm.fileExists(atPath: url.path) {
             try fm.removeItem(at: url)
         }

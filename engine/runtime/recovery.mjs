@@ -25,14 +25,16 @@ export function controlFiles(directory) {
       }
       try {
         const entry = fs.lstatSync(claimed)
-        if (!entry.isFile() || entry.size > 4096) return false
+        if (!entry.isFile() || entry.nlink !== 1 || entry.size > 4096) return false
         const body = JSON.parse(fs.readFileSync(claimed, 'utf8'))
         return body?.action === 'restart' && (body.generation == null || body.generation === generation)
       } catch (error) {
         if (error instanceof SyntaxError) return false
         throw error
       } finally {
-        fs.unlinkSync(claimed)
+        if (fs.lstatSync(claimed, {throwIfNoEntry:false})?.isDirectory()) {
+          fs.rmSync(claimed, {recursive:true, force:true})
+        } else fs.rmSync(claimed, {force:true})
       }
     },
   }

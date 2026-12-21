@@ -1,3 +1,5 @@
+import { STOP_MESSAGE } from './runtime/worker-stop.mjs'
+import { relay } from './relay.mjs'
 import http from 'node:http'
 import { once } from 'node:events'
 import { timingSafeEqual, createHmac } from 'node:crypto'
@@ -26,6 +28,7 @@ export async function listen(server) {
 
 export async function supervise({
   server = http.createServer(),
+  rssLimit,
   directory = process.env.DSH_IOS_DATA,
   home = process.env.DSH_IOS_HOME,
   createWorker = options => new Worker(new URL('./boot.mjs', import.meta.url), options),
@@ -37,28 +40,39 @@ export async function supervise({
   if (!directory || !path.isAbsolute(directory)) throw new Error('Missing absolute engine data directory')
   const files = controlFiles(directory)
   const env = {
+    ZCODE_RUNTIME_PLATFORM: 'ios', SHELL: '/bin/bash', PATH: '/bin:/usr/bin',
+    ...(process.env.ZCODE_CREDENTIAL_SECRET_FILE && { ZCODE_CREDENTIAL_SECRET_FILE: process.env.ZCODE_CREDENTIAL_SECRET_FILE }),
     HOME: home || path.join(directory, 'home'),
     TMPDIR: home ? '/tmp' : path.join(directory, 'tmp'),
   }
   const workspaceRoot = path.join(env.HOME, 'workspaces')
   for (const dir of [workspaceRoot, env.TMPDIR]) fs.mkdirSync(dir, { recursive: true })
 
+  let port, current, retry, closed = false
   let nextID = 0
   server.on('request', (req, res) => {
+    const reject = (code, headers) => {
+      req.resume()
+      res.writeHead(code, headers).end()
+    }
     res.setHeader('Cache-Control', 'no-store')
     const { host: hosts, authorization } = req.headersDistinct
-    if (hosts?.length !== 1 || hosts[0] !== host + ':' + port) return res.writeHead(400).end()
+    if (hosts?.length !== 1 || hosts[0] !== host + ':' + port) return reject(400)
     const supplied = Buffer.from(authorization?.length === 1 ? authorization[0] : '')
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-      return res.writeHead(401).end()
+      return reject(401)
     }
-    if (req.url !== '/v1/engine/health') return res.writeHead(404).end()
-    if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end()
-    if (!current?.ready) return res.writeHead(503).end()
+    if (req.url !== '/v1/engine/health') {
+      if (!/^\/v1\/(workspaces|terminal|agent|previews|exports|miniapps|fs)(?:[/?]|$)/.test(req.url)) return reject(404)
+      if (!current?.ready) return reject(503)
+      return current.forward(req, res)
+    }
+    if (req.method !== 'GET') return reject(405, { Allow: 'GET' })
+    if (!current?.ready) return reject(503)
     current.health(res)
   })
   files.clear()
-  const port = await listen(server)
+  port = await listen(server)
   const startedAt = Date.now()
   // A Worker could replace the file even before Swift's first successful read.
   const mac = createHmac('sha256', token).update('PocketLab:' + port + ':' + startedAt).digest('base64')
@@ -67,7 +81,6 @@ export async function supervise({
 
   let generation = 0
   let failures = 0
-  let current, retry, closed = false
   function schedule(reason, lifetime) {
     if (closed) return
     if (reason === 'restart' || lifetime >= 60_000) failures = 0
@@ -79,7 +92,7 @@ export async function supervise({
     let worker
     try {
       worker = createWorker({
-        env, execArgv: [...PRELOAD, '--expose-internals'],
+        env, trackUnmanagedFds: false, execArgv: [...PRELOAD, '--expose-internals'],
         workerData: { generation: id, workspaceRoot },
       })
     } catch (error) {
@@ -88,9 +101,11 @@ export async function supervise({
       return
     }
     const pending = new Map()
+    const channels = new Set()
     function unavailable() {
       for (const res of pending.values()) res.writeHead(503).end()
       pending.clear()
+      for (const fail of channels) fail()
     }
     function health(res) {
       if (pending.size >= 32) return res.writeHead(503).end()
@@ -100,21 +115,23 @@ export async function supervise({
         if (pending.delete(requestID)) res.writeHead(504).end()
       }, 2000)
       res.once('close', () => { clearTimeout(timer); pending.delete(requestID) })
-      // Never relay headers, raw URLs, bodies or sockets.
-      worker.postMessage({ type: 'health', id: requestID })
+      // Health probes have a fixed, body-free wire format.
+      try { worker.postMessage({ type: 'health', id: requestID }) }
+      catch { pending.delete(requestID); res.writeHead(503).end() }
     }
     let reason, deadline
-    const stopObserving = observeHeap(worker, () => stop('heap'))
+    const stopObserving = observeHeap(worker, () => stop('heap'), { rssLimit })
     function stop(why) {
       if (reason) return
       reason = why
       stopObserving()
       current.ready = false
       unavailable()
-      worker.postMessage({ type: 'stop' })
+      try { worker.postMessage({ type: STOP_MESSAGE }) } catch {}
       deadline = setTimeout(() => { void worker.terminate() }, GRACE_MS)
     }
-    current = { stop, health, ready: false, exited: new Promise(resolve => worker.once('exit', resolve)) }
+    const forward = (req, res) => relay(worker, channels, req, res)
+    current = { forward, stop, health, ready: false, exited: new Promise(resolve => worker.once('exit', resolve)) }
     worker.on('message', message => {
       if (reason) return
       if (message?.type === 'ready') { current.ready = true; return }

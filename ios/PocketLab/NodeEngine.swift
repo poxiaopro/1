@@ -50,13 +50,17 @@ final class NodeEngine: ObservableObject {
             return
         }
         let token = bytes.map { String(format: "%02x", $0) }.joined()
-        do { try EnginePaths.install() } catch {
+        do {
+            try EnginePaths.install()
+            try EngineCredential.install()
+        } catch {
             status = "无法准备本地工作区"
             return
         }
         // Foundation keeps its real HOME and TMPDIR. The Worker gets the virtual pair.
         guard setenv("DSH_IOS_HOME", EnginePaths.home, 1) == 0,
               setenv("DSH_IOS_DATA", EnginePaths.shared, 1) == 0,
+              setenv("ZCODE_CREDENTIAL_SECRET_FILE", EngineCredential.file, 1) == 0,
               setenv("POCKETLAB_ENGINE_TOKEN", token, 1) == 0 else {
             status = "无法初始化引擎环境"
             return

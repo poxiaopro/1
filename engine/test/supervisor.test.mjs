@@ -104,6 +104,9 @@ test('recovery consumes once, rejects stale or malformed input and limits public
     fs.writeFileSync(request, data)
     assert.equal(files.takeRestart(2), false)
   }
+  fs.mkdirSync(request)
+  assert.equal(files.takeRestart(2), false)
+  assert(!fs.existsSync(request))
   fs.writeFileSync(request, '{"action":"restart","generation":2}')
   assert.equal(files.takeRestart(2), true)
   assert.equal(files.takeRestart(2), false)

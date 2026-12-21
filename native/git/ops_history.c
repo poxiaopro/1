@@ -5,6 +5,11 @@
 #include <string.h>
 #include <strings.h>
 
+static int diff_progress(const git_diff *diff, const char *old_path, const char *new_path, void *payload) {
+  (void)diff; (void)old_path; (void)new_path;
+  return is_cancelled(payload) ? GIT_EUSER : 0;
+}
+
 static int touches(git_repository *repo, git_commit *commit, git_diff_options *opts) {
   git_tree *tree = NULL;
   int changed = 0;
@@ -123,12 +128,15 @@ static int op_log(job *j) {
   for (size_t i = 0; i < revs.count; i++)
     if ((rc = push_rev(j, repo, walk, revs.strings[i])) < 0) goto done;
   git_diff_options dopts = GIT_DIFF_OPTIONS_INIT;
+  dopts.progress_cb = diff_progress;
+  dopts.payload = j;
   dopts.pathspec = paths;
   sb *b = &j->out;
   j_open(b, NULL, '[');
   git_oid oid;
   int shown = 0;
   while (!b->failed && shown < max && git_revwalk_next(&oid, walk) == 0) {
+    if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
     size_t obj_size = 0;
     git_object_t obj_type = GIT_OBJECT_ANY;
     if (git_odb_read_header(&obj_size, &obj_type, odb, &oid) < 0) continue;
@@ -142,6 +150,7 @@ static int op_log(job *j) {
     unsigned parents = git_commit_parentcount(c);
     int keep = (int)parents >= min_parents && (max_parents < 0 || (int)parents <= max_parents);
     if (keep && paths.count && !touches(repo, c, &dopts)) keep = 0;
+    if (is_cancelled(j)) { git_commit_free(c); rc = fail(j, "cancelled", "operation cancelled"); goto done; }
     if (keep && author && !(contains_ci(a->name, author) || contains_ci(a->email, author))) keep = 0;
     if (keep && grep && !contains_ci(git_commit_message(c), grep)) keep = 0;
     if (keep && since && git_commit_time(c) < since) keep = 0;
@@ -191,10 +200,14 @@ static char status_char(git_delta_t s) {
   }
 }
 
+typedef struct { job *owner; sb *text; } line_context;
+
 static int on_line(const git_diff_delta *d, const git_diff_hunk *h, const git_diff_line *l, void *payload) {
   (void)d;
   (void)h;
-  sb *b = payload;
+  line_context *ctx = payload;
+  if (is_cancelled(ctx->owner)) return GIT_EUSER;
+  sb *b = ctx->text;
   if (l->origin == GIT_DIFF_LINE_CONTEXT || l->origin == GIT_DIFF_LINE_ADDITION || l->origin == GIT_DIFF_LINE_DELETION)
     sb_put(b, &l->origin, 1);
   sb_put(b, l->content, l->content_len);
@@ -224,6 +237,8 @@ static int op_diff(job *j) {
   const char *mode = arg(j, "mode");
   git_strarray paths = args_all(j, "path");
   git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+  opts.progress_cb = diff_progress;
+  opts.payload = j;
   opts.pathspec = paths;
   opts.max_size = OUTPUT_LIMIT;
   j->out.limit = OUTPUT_LIMIT;
@@ -262,6 +277,7 @@ static int op_diff(job *j) {
   j_open(b, NULL, '{');
   j_open(b, "files", '[');
   for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; i++) {
+    if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
     if (b->failed) goto done;
     const git_diff_delta *d = git_diff_get_delta(diff, i);
     if (d->old_file.size > OUTPUT_LIMIT || d->new_file.size > OUTPUT_LIMIT) {
@@ -294,7 +310,7 @@ static int op_diff(job *j) {
   j_close(b, ']');
   if (arg_flag(j, "patch")) {
     sb text = {.limit = OUTPUT_LIMIT};
-    int code = git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, on_line, &text);
+    int code = git_diff_print(diff, GIT_DIFF_FORMAT_PATCH, on_line, &(line_context){j, &text});
     if (text.failed) b->failed = 1;
     else if (code < 0) { sb_free(&text); rc = fail_git(j, code, "git"); goto done; }
     j_strn(b, "patch", text.p ? text.p : "", text.n);
@@ -323,6 +339,16 @@ done:
   return rc;
 }
 
+static int apply_delta_cb(const git_diff_delta *delta, void *payload) {
+  (void)delta;
+  return is_cancelled(payload) ? GIT_EUSER : 0;
+}
+
+static int apply_hunk_cb(const git_diff_hunk *hunk, void *payload) {
+  (void)hunk;
+  return is_cancelled(payload) ? GIT_EUSER : 0;
+}
+
 /** apply patch= location=workdir|index|both check=: applies a unified diff. */
 static int op_apply(job *j) {
   REQUIRE_ARG("patch");
@@ -341,10 +367,19 @@ static int op_apply(job *j) {
   if (where && strcmp(where, "both") == 0) location = GIT_APPLY_LOCATION_BOTH;
   git_apply_options opts = GIT_APPLY_OPTIONS_INIT;
   if (arg_flag(j, "check")) opts.flags |= GIT_APPLY_CHECK;
-  TRY_AS(git_apply(repo, diff, location, &opts), "apply");
+  opts.delta_cb = apply_delta_cb;
+  opts.hunk_cb = apply_hunk_cb;
+  opts.payload = j;
+  int apply_rc = git_apply(repo, diff, location, &opts);
+  if (apply_rc < 0) {
+    rc = is_cancelled(j) ? fail(j, "cancelled", "operation cancelled") : fail_git(j, apply_rc, "apply");
+    goto done;
+  }
   j_open(&j->out, NULL, '[');
-  for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; i++)
+  for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; i++) {
+    if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
     j_str(&j->out, NULL, git_diff_get_delta(diff, i)->new_file.path);
+  }
   j_close(&j->out, ']');
 done:
   git_diff_free(diff);

@@ -1,6 +1,7 @@
 // N-API glue, the JSON writer, and what every op shares: opening the
 // repository the caller selected and answering credential prompts.
 #include "dsh_git.h"
+#include "origin.h"
 
 #include <node_api.h>
 #include <stdarg.h>
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // ---- buffers and JSON -----------------------------------------------------
 
@@ -306,9 +308,8 @@ int signature_for(job *j, git_repository *repo, const char *prefix, git_signatur
 
 static int on_credentials(git_credential **out, const char *url, const char *username_from_url,
                           unsigned int allowed, void *payload) {
-  (void)url;
   job *j = payload;
-  if (!(allowed & GIT_CREDENTIAL_USERPASS_PLAINTEXT) || !j->opt[O_PASSWORD] || j->credential_attempts++ > 0) {
+  if (!credential_origin_matches(j->opt[O_CRED_ORIGIN], url) || !(allowed & GIT_CREDENTIAL_USERPASS_PLAINTEXT) || !j->opt[O_PASSWORD] || j->credential_attempts++ > 0) {
     git_error_set_str(GIT_ERROR_HTTP, "authentication required but no usable credentials");
     return GIT_EAUTH;
   }
@@ -452,7 +453,13 @@ static napi_status destroy_task(napi_env env, task *t) {
   for (int i = 0; i < j->argc; i++) free(j->argv[i]);
   free(j->argv);
   free(j->values);
-  for (int i = 0; i < O_COUNT; i++) free(j->opt[i]);
+  for (int i = 0; i < O_COUNT; i++) {
+    if ((i == O_USERNAME || i == O_PASSWORD || i == O_CRED_ORIGIN) && j->opt[i]) {
+      volatile char *p = j->opt[i];
+      while (*p) *p++ = 0;
+    }
+    free(j->opt[i]);
+  }
   sb_free(&j->out);
   sb_free(&j->data);
   free(j->error);
@@ -521,7 +528,7 @@ static napi_value cancel(napi_env env, napi_callback_info info) {
 }
 
 static const char *option_names[O_COUNT] = {"cwd", "gitDir", "workTree", "indexFile",
-                                            "objectDirectory", "alternates", "username", "password"};
+                                            "objectDirectory", "alternates", "username", "password", "origin"};
 
 static napi_value run(napi_env env, napi_callback_info info) {
   size_t argc = 3, budget = 16u * 1024u * 1024u;

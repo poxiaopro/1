@@ -8,6 +8,13 @@ int ops_repo(const char *name, op_fn *out);
 int ops_history(const char *name, op_fn *out);
 int ops_refs(const char *name, op_fn *out);
 
+static int connect_fetch(job *j, git_remote *remote, git_remote_callbacks callbacks) {
+  git_remote_connect_options opts = GIT_REMOTE_CONNECT_OPTIONS_INIT;
+  opts.callbacks = callbacks;
+  if (j->opt[O_PASSWORD]) opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
+  return git_remote_connect_ext(remote, GIT_DIRECTION_FETCH, &opts);
+}
+
 /** A named remote, or an anonymous one for a URL. */
 static int remote_for(job *j, git_repository *repo, const char *name, git_remote **out) {
   if (git_remote_lookup(out, repo, name) == 0) return 0;
@@ -39,6 +46,7 @@ static int op_clone(job *j) {
   int rc = 0;
   git_clone_options opts = GIT_CLONE_OPTIONS_INIT;
   remote_callbacks(j, &opts.fetch_opts.callbacks);
+  if (j->opt[O_PASSWORD]) opts.fetch_opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
   const char *branch = arg(j, "branch");
   if (branch && *branch) opts.checkout_branch = branch;
   opts.fetch_opts.depth = arg_int(j, "depth", 0);
@@ -70,6 +78,7 @@ static int op_fetch(job *j) {
   git_strarray refspecs = args_all(j, "refspec");
   git_fetch_options opts = GIT_FETCH_OPTIONS_INIT;
   remote_callbacks(j, &opts.callbacks);
+  if (j->opt[O_PASSWORD]) opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
   sb *b = &j->out;
   opts.depth = arg_int(j, "depth", 0);
   if (arg_flag(j, "unshallow")) opts.depth = GIT_FETCH_DEPTH_UNSHALLOW;
@@ -81,7 +90,7 @@ static int op_fetch(job *j) {
   j_str(b, "url", git_remote_url(remote));
   j_open(b, "updates", '[');
   // All callbacks share the job payload, including progress and cancellation.
-  int code = git_remote_connect(remote, GIT_DIRECTION_FETCH, &opts.callbacks, &opts.proxy_opts, &opts.custom_headers);
+  int code = connect_fetch(j, remote, opts.callbacks);
   if (code == 0) code = git_remote_download(remote, refspecs.count ? &refspecs : NULL, &opts);
   if (code == 0) {
     git_remote_callbacks cb = opts.callbacks;
@@ -114,7 +123,9 @@ typedef struct {
 
 static int on_negotiation(const git_push_update **updates, size_t len, void *payload) {
   push_ctx *c = payload;
+  if (is_cancelled(c->j)) return GIT_EUSER;
   for (size_t i = 0; i < len; i++) {
+    if (is_cancelled(c->j)) return GIT_EUSER;
     j_open(&c->negotiated, NULL, '{');
     j_str(&c->negotiated, "src", updates[i]->src_refname);
     j_str(&c->negotiated, "dst", updates[i]->dst_refname);
@@ -127,6 +138,7 @@ static int on_negotiation(const git_push_update **updates, size_t len, void *pay
 
 static int on_push_status(const char *refname, const char *status, void *payload) {
   push_ctx *c = payload;
+  if (is_cancelled(c->j)) return GIT_EUSER;
   j_open(&c->statuses, NULL, '{');
   j_str(&c->statuses, "ref", refname);
   j_str(&c->statuses, "error", status);
@@ -134,8 +146,21 @@ static int on_push_status(const char *refname, const char *status, void *payload
   return 0;
 }
 
+static int push_pack_progress(int stage, uint32_t current, uint32_t total, void *payload) {
+  (void)stage; (void)current; (void)total;
+  push_ctx *c = payload;
+  return is_cancelled(c->j) ? GIT_EUSER : 0;
+}
+
+static int push_transfer_progress(unsigned int current, unsigned int total, size_t bytes, void *payload) {
+  (void)current; (void)total; (void)bytes;
+  push_ctx *c = payload;
+  return is_cancelled(c->j) ? GIT_EUSER : 0;
+}
+
 static int push_credentials(git_credential **out, const char *url, const char *user, unsigned int allowed, void *payload) {
   push_ctx *c = payload;
+  if (is_cancelled(c->j)) return GIT_EUSER;
   git_remote_callbacks base = GIT_REMOTE_CALLBACKS_INIT;
   remote_callbacks(c->j, &base);
   return base.credentials(out, url, user, allowed, c->j);
@@ -152,13 +177,16 @@ static int op_push(job *j) {
   if ((rc = remote_for(j, repo, name && *name ? name : "origin", &remote)) < 0) goto done;
   git_strarray refspecs = args_all(j, "refspec");
   git_push_options opts = GIT_PUSH_OPTIONS_INIT;
+  if (j->opt[O_PASSWORD]) opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
   opts.callbacks.credentials = push_credentials;
+  opts.callbacks.pack_progress = push_pack_progress;
+  opts.callbacks.push_transfer_progress = push_transfer_progress;
   opts.callbacks.push_negotiation = on_negotiation;
   opts.callbacks.push_update_reference = on_push_status;
   opts.callbacks.payload = &ctx;
   int code = git_remote_push(remote, &refspecs, &opts);
   if (code < 0) {
-    rc = fail_git(j, code, "network");
+    rc = is_cancelled(j) ? fail(j, "cancelled", "operation cancelled") : fail_git(j, code, "network");
     goto done;
   }
   sb *b = &j->out;
@@ -199,7 +227,7 @@ static int op_ls_remote(job *j) {
   if (rc < 0) goto done;
   git_remote_callbacks cb = GIT_REMOTE_CALLBACKS_INIT;
   remote_callbacks(j, &cb);
-  int code = git_remote_connect(remote, GIT_DIRECTION_FETCH, &cb, NULL, NULL);
+  int code = connect_fetch(j, remote, cb);
   if (code == 0) code = git_remote_ls(&heads, &count, remote);
   if (code < 0) {
     rc = fail_git(j, code, "network");

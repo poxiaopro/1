@@ -221,6 +221,9 @@ done:
 
 typedef struct {
   sb conflicts;
+  job *owner;
+  int cancelled;
+  int quiet;
 } checkout_notes;
 
 static int on_checkout_notify(git_checkout_notify_t why, const char *path, const git_diff_file *baseline,
@@ -230,18 +233,29 @@ static int on_checkout_notify(git_checkout_notify_t why, const char *path, const
   (void)target;
   (void)workdir;
   checkout_notes *n = payload;
-  j_str(&n->conflicts, NULL, path);
+  if (n->cancelled || is_cancelled(n->owner)) return GIT_EUSER;
+  if (!n->quiet && (why & GIT_CHECKOUT_NOTIFY_CONFLICT)) j_str(&n->conflicts, NULL, path);
   return 0;
+}
+
+// Progress is void in libgit2. Notify is the interruptible callback.
+static void checkout_progress(const char *path, size_t done, size_t total, void *payload) {
+  (void)path; (void)done; (void)total;
+  checkout_notes *notes = payload;
+  if (is_cancelled(notes->owner)) notes->cancelled = 1;
 }
 
 static void checkout_options(git_checkout_options *opts, checkout_notes *notes, int force) {
   opts->checkout_strategy = force ? GIT_CHECKOUT_FORCE : GIT_CHECKOUT_SAFE;
-  opts->notify_flags = GIT_CHECKOUT_NOTIFY_CONFLICT;
+  opts->progress_cb = checkout_progress;
+  opts->progress_payload = notes;
+  opts->notify_flags = GIT_CHECKOUT_NOTIFY_ALL;
   opts->notify_cb = on_checkout_notify;
   opts->notify_payload = notes;
 }
 
 static int checkout_failed(job *j, int code, checkout_notes *notes) {
+  if (is_cancelled(j)) return fail(j, "cancelled", "operation cancelled");
   if (code == GIT_ECONFLICT || notes->conflicts.n) {
     if (notes->conflicts.n && notes->conflicts.p[notes->conflicts.n - 1] == ',') notes->conflicts.n--;
     return fail(j, "overwrite", "[%s]", notes->conflicts.p ? notes->conflicts.p : "");
@@ -259,7 +273,7 @@ static int op_checkout(job *j) {
   git_repository *repo = NULL;
   git_reference *branch = NULL, *remote = NULL, *previous = NULL;
   git_commit *commit = NULL;
-  checkout_notes notes = {{0}};
+  checkout_notes notes = {.owner = j};
   int rc = open_repo(j, &repo);
   if (rc < 0) return rc;
   const char *target = arg(j, "target"), *create = arg(j, "create");
@@ -344,6 +358,7 @@ static int op_checkout(job *j) {
       rc = checkout_failed(j, code, &notes);
       goto done;
     }
+    if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
     if (branch) TRY(git_repository_set_head(repo, git_reference_name(branch)));
     else TRY(git_repository_set_head_detached(repo, git_commit_id(commit)));
   }
@@ -374,7 +389,7 @@ static int op_restore(job *j) {
   git_index *index = NULL;
   git_pathspec *ps = NULL;
   git_pathspec_match_list *matched = NULL;
-  checkout_notes notes = {{0}};
+  checkout_notes notes = {.owner = j};
   int rc = open_repo(j, &repo);
   if (rc < 0) return rc;
   git_strarray paths = args_all(j, "path");
@@ -442,7 +457,7 @@ static int op_reset(job *j) {
     if (mode && strcmp(mode, "soft") == 0) type = GIT_RESET_SOFT;
     if (mode && strcmp(mode, "hard") == 0) type = GIT_RESET_HARD;
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
-    opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+    checkout_options(&opts, &(checkout_notes){.owner = j, .quiet = 1}, 1);
     TRY(git_reset(repo, (git_object *)commit, type, &opts));
   }
   j_open(&j->out, NULL, '{');
@@ -488,7 +503,7 @@ static int op_merge(job *j) {
   git_tree *tree = NULL, *old_tree = NULL, *new_tree = NULL;
   git_signature *sig = NULL;
   git_diff *diff = NULL;
-  checkout_notes notes = {{0}};
+  checkout_notes notes = {.owner = j};
   int rc = open_repo(j, &repo);
   if (rc < 0) return rc;
   sb *b = &j->out;
@@ -499,7 +514,7 @@ static int op_merge(job *j) {
     }
     TRY(resolve_commit(j, repo, "HEAD", &head_commit));
     git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
-    opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+    checkout_options(&opts, &(checkout_notes){.owner = j, .quiet = 1}, 1);
     TRY(git_reset(repo, (git_object *)head_commit, GIT_RESET_HARD, &opts));
     git_repository_state_cleanup(repo);
     sb_puts(b, "null");
@@ -723,7 +738,9 @@ done:
 }
 
 static int on_stash(size_t index, const char *message, const git_oid *oid, void *payload) {
-  sb *b = payload;
+  job *j = payload;
+  if (is_cancelled(j)) return GIT_EUSER;
+  sb *b = &j->out;
   j_open(b, NULL, '{');
   j_int(b, "index", (int64_t)index);
   j_str(b, "message", message);
@@ -732,20 +749,40 @@ static int on_stash(size_t index, const char *message, const git_oid *oid, void 
   return 0;
 }
 
+static int stash_apply_progress(git_stash_apply_progress_t progress, void *payload) {
+  (void)progress;
+  return is_cancelled(payload) ? GIT_EUSER : 0;
+}
+
 /** stash action=push|list|apply|pop|drop index= message= untracked= keepIndex= */
 static int op_stash(job *j) {
   REQUIRE_ARG("action");
   git_repository *repo = NULL;
   git_signature *sig = NULL;
+  checkout_notes notes = {0};
+  notes.owner = j;
+  notes.quiet = 1;
   int rc = open_repo(j, &repo);
   if (rc < 0) return rc;
   const char *action = arg(j, "action");
   size_t index = (size_t)arg_int(j, "index", 0);
   if (strcmp(action, "list") == 0) {
     j_open(&j->out, NULL, '[');
-    git_stash_foreach(repo, on_stash, &j->out);
+    int code = git_stash_foreach(repo, on_stash, j);
+    if (is_cancelled(j)) {
+      rc = fail(j, "cancelled", "operation cancelled");
+      goto done;
+    }
+    if (code < 0 && code != GIT_EUSER) {
+      rc = fail_git(j, code, "git");
+      goto done;
+    }
     j_close(&j->out, ']');
   } else if (strcmp(action, "push") == 0) {
+    if (is_cancelled(j)) {
+      rc = fail(j, "cancelled", "operation cancelled");
+      goto done;
+    }
     if (signature_for(j, repo, "committer", &sig) < 0) {
       // Stashing needs no real identity; git falls back the same way.
       free(j->error);
@@ -757,6 +794,10 @@ static int op_stash(job *j) {
     uint32_t flags = (arg_flag(j, "untracked") ? GIT_STASH_INCLUDE_UNTRACKED : 0) |
                      (arg_flag(j, "keepIndex") ? GIT_STASH_KEEP_INDEX : 0);
     int code = git_stash_save(&oid, repo, sig, arg(j, "message"), flags);
+    if (is_cancelled(j)) {
+      rc = fail(j, "cancelled", "operation cancelled");
+      goto done;
+    }
     if (code == GIT_ENOTFOUND) {
       rc = fail(j, "nothing", "No local changes to save");
       goto done;
@@ -766,6 +807,10 @@ static int op_stash(job *j) {
     j_head(&j->out, repo);
     j_close(&j->out, '}');
   } else if (strcmp(action, "drop") == 0) {
+    if (is_cancelled(j)) {
+      rc = fail(j, "cancelled", "operation cancelled");
+      goto done;
+    }
     int code = git_stash_drop(repo, index);
     if (code == GIT_ENOTFOUND) {
       rc = fail(j, "nostash", "stash@{%zu} is not a valid reference", index);
@@ -776,7 +821,14 @@ static int op_stash(job *j) {
   } else {
     git_stash_apply_options opts = GIT_STASH_APPLY_OPTIONS_INIT;
     if (arg_flag(j, "restoreIndex")) opts.flags |= GIT_STASH_APPLY_REINSTATE_INDEX;
+    checkout_options(&opts.checkout_options, &notes, 0);
+    opts.progress_cb = stash_apply_progress;
+    opts.progress_payload = j;
     int code = strcmp(action, "pop") == 0 ? git_stash_pop(repo, index, &opts) : git_stash_apply(repo, index, &opts);
+    if (is_cancelled(j)) {
+      rc = fail(j, "cancelled", "operation cancelled");
+      goto done;
+    }
     if (code == GIT_ENOTFOUND) {
       rc = fail(j, "nostash", "stash@{%zu} is not a valid reference", index);
       goto done;
@@ -789,6 +841,7 @@ static int op_stash(job *j) {
     sb_puts(&j->out, "null");
   }
 done:
+  sb_free(&notes.conflicts);
   git_signature_free(sig);
   git_repository_free(repo);
   return rc;
@@ -966,7 +1019,8 @@ done:
   return rc;
 }
 
-static int remove_tree(const char *path) {
+static int remove_tree(const char *path, job *j) {
+  if (is_cancelled(j)) return -1;
   struct stat st;
   if (lstat(path, &st) < 0) return -1;
   if (!S_ISDIR(st.st_mode)) return unlink(path);
@@ -976,15 +1030,17 @@ static int remove_tree(const char *path) {
   if (dir) {
     struct dirent *e;
     while ((e = readdir(dir))) {
+      if (is_cancelled(j)) { rc = -1; break; }
       if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
       cmd.n = 0;
       sb_printf(&cmd, "%s/%s", path, e->d_name);
       if (cmd.failed) { rc = -1; break; }
-      if (remove_tree(cmd.p) < 0) rc = -1;
+      if (remove_tree(cmd.p, j) < 0) rc = -1;
     }
     closedir(dir);
   }
   sb_free(&cmd);
+  if (is_cancelled(j)) return -1;
   return rmdir(path) < 0 ? -1 : rc;
 }
 
@@ -994,6 +1050,7 @@ static int op_clean(job *j) {
   git_status_list *list = NULL;
   int rc = open_repo(j, &repo);
   if (rc < 0) return rc;
+  if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
   git_strarray paths = args_all(j, "path");
   int dirs = arg_flag(j, "dirs"), dry = arg_flag(j, "dry");
   int ignored = arg_flag(j, "ignored"), only_ignored = arg_flag(j, "onlyIgnored");
@@ -1007,6 +1064,7 @@ static int op_clean(job *j) {
   if (!workdir) { rc = fail(j, "bare", "missing worktree"); goto done; }
   j_open(&j->out, NULL, '[');
   for (size_t i = 0, n = git_status_list_entrycount(list); i < n; i++) {
+    if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
     const git_status_entry *e = git_status_byindex(list, i);
     int is_ignored = (e->status & GIT_STATUS_IGNORED) != 0;
     if (!(e->status & (GIT_STATUS_WT_NEW | GIT_STATUS_IGNORED))) continue;
@@ -1020,8 +1078,9 @@ static int op_clean(job *j) {
     sb_printf(&full, "%s%s", workdir, path);
     if (full.failed) { sb_free(&full); rc = fail(j, "memory", "out of memory"); goto done; }
     if (full.n && full.p[full.n - 1] == '/') full.p[--full.n] = 0;
-    remove_tree(full.p);
+    remove_tree(full.p, j);
     sb_free(&full);
+    if (is_cancelled(j)) { rc = fail(j, "cancelled", "operation cancelled"); goto done; }
   }
   j_close(&j->out, ']');
 done:
@@ -1098,6 +1157,7 @@ static int op_worktree(job *j) {
       }
       opts.ref = branch;
     }
+    checkout_options(&opts.checkout_options, &(checkout_notes){.owner = j, .quiet = 1}, 0);
     if (arg_flag(j, "noCheckout")) opts.checkout_options.checkout_strategy = GIT_CHECKOUT_NONE;
     TRY(git_worktree_add(&wt, repo, name, path, &opts));
     if (!opts.ref && from && *from) {
@@ -1106,7 +1166,7 @@ static int op_worktree(job *j) {
       TRY(git_repository_open_from_worktree(&wt_repo, wt));
       TRY(git_repository_set_head_detached(wt_repo, git_commit_id(commit)));
       git_checkout_options copts = GIT_CHECKOUT_OPTIONS_INIT;
-      copts.checkout_strategy = GIT_CHECKOUT_FORCE;
+      checkout_options(&copts, &(checkout_notes){.owner = j, .quiet = 1}, 1);
       TRY(git_checkout_head(wt_repo, &copts));
     }
     j_open(b, NULL, '{');

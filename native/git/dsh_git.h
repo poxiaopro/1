@@ -42,7 +42,7 @@ void j_oid(sb *b, const char *key, const git_oid *oid);
 void j_sig(sb *b, const char *key, const git_signature *sig);
 
 /** Repository selection and credentials, from the caller's options. */
-enum { O_CWD, O_GIT_DIR, O_WORK_TREE, O_INDEX_FILE, O_OBJECT_DIR, O_ALTERNATES, O_USERNAME, O_PASSWORD, O_COUNT };
+enum { O_CWD, O_GIT_DIR, O_WORK_TREE, O_INDEX_FILE, O_OBJECT_DIR, O_ALTERNATES, O_USERNAME, O_PASSWORD, O_CRED_ORIGIN, O_COUNT };
 
 typedef struct job {
   char *op;

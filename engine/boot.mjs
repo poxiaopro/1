@@ -1,3 +1,10 @@
+import { STOP_MESSAGE } from './runtime/worker-stop.mjs'
+import { installWorkerDefaults } from './runtime/worker-defaults.mjs'
+import { installChildProcess } from './runtime/child-process.mjs'
+import { installRedirects } from './runtime/module-redirects.mjs'
+import { useShellWorkers } from './runtime/shell-pool.mjs'
+import { createAPI } from './api/index.mjs'
+import { dispatch } from './api/transport.mjs'
 import { parentPort, workerData } from 'node:worker_threads'
 import { installSegmenter } from './runtime/intl-segmenter.mjs'
 import { installTextDecoder } from './runtime/text-decoder.mjs'
@@ -6,9 +13,21 @@ function binding(name) {
   try { return process._linkedBinding(name) } catch { return undefined }
 }
 
+function post(message) {
+  try { parentPort.postMessage(message) } catch (e) {
+    if (e.code !== 'ERR_CLOSED_MESSAGE_PORT') throw e
+  }
+}
+
 function boot({ workspaceRoot }) {
   installSegmenter()
   installTextDecoder()
+  process.env.ZCODE_RUNTIME_PLATFORM = 'ios'
+  process.env.ZCODE_DATA_BASE_DIR = process.env.HOME
+  process.env.ZCODE_MODEL_TELEMETRY_ENABLED = 'false'
+  installWorkerDefaults()
+  installChildProcess()
+  installRedirects()
   const root = binding('dsh_root')
   const git = binding('dsh_git')
   const dshRootReady = root?.virtual(root.real(workspaceRoot)) === workspaceRoot
@@ -17,13 +36,22 @@ function boot({ workspaceRoot }) {
   const jitless = process.execArgv.includes('--jitless') ||
     String(process.config.variables.node_v8_options).includes('--jitless') ||
     Number(process.config.variables.v8_enable_lite_mode) === 1
+  const api = createAPI(process.env.HOME, useShellWorkers())
   parentPort.on('message', message => {
-    if (message?.type === 'stop') return parentPort.close()
+    if (message?.type === STOP_MESSAGE) {
+      parentPort.close()
+      void api.close().catch(() => process.exitCode = 1)
+      return
+    }
+    if (message?.type === 'request') {
+      void dispatch(message, api.route).catch(() => message.port.close())
+      return
+    }
     if (message?.type === 'health') {
-      parentPort.postMessage({ type: 'health', id: message.id, jitless, dshRootReady, dshGitReady })
+      post({ type: 'health', id: message.id, jitless, dshRootReady, dshGitReady })
     }
   })
-  parentPort.postMessage({ type: 'ready' })
+  post({ type: 'ready' })
 }
 
 if (parentPort) boot(workerData)

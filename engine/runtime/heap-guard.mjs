@@ -15,11 +15,12 @@ export function overLimit({ used_heap_size, external_memory = 0 }) {
 }
 
 // Observe from outside the isolate. At most one interrupt can be in flight.
-export function observeHeap(worker, onLimit) {
+export function observeHeap(worker, onLimit, { rssLimit = 768 * 1024 * 1024, rss = process.memoryUsage.rss } = {}) {
   let previous = 0
   let pending = false
   let stopped = false
   const timer = setInterval(async () => {
+    if (rss() >= rssLimit) return onLimit()
     if (pending) return
     const usage = worker.performance.eventLoopUtilization()
     if (!shouldSample(usage, previous)) return
