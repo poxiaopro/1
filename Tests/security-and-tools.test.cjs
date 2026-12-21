@@ -9,7 +9,7 @@ const source=name=>readFileSync('Device/'+name,'utf8')
 function bundle(entry){
  const {outputFiles}=buildSync({
   entryPoints:['Device/'+entry],bundle:true,write:false,format:'cjs',platform:'browser',
-  alias:{'@zcode/contracts':resolve('Engine/contracts.js'),'node:zlib':resolve('Device/zlib.js')}
+  alias:{'@zcode/contracts':resolve('legacy/Engine/contracts.js'),'node:zlib':resolve('Device/zlib.js')}
  })
  // Isolate the shell bundle's global Buffer assignment.
  const mod={exports:{}}

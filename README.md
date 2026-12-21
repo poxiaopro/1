@@ -1,6 +1,21 @@
-# PocketLab 0.3.0
+# PocketLab 1.0 · P1
 
-当前可安装版本在 **[Device](Device/README.md)**。请按该目录说明构建多项目版本。以下内容记录旧版 SwiftUI 原型，使用前注意区分。
+新工程入口为 [ios/project.yml](ios/project.yml)。[构建工作流](.github/workflows/build-ipa.yml) 在 macos-26 上生成 `PocketLab-1.0.0-unsigned.ipa` 和 SHA-256 校验文件。可通过 Actions → PocketLab 1.0 unsigned IPA → Run workflow 触发。工作流不需要开发者证书。安装前需另行签名。
+
+P1 启动一个常驻 Node 24 监督者。顶部状态条显示健康检查结果，重启按钮只替换引擎 Worker。五栏页面沿用 [Device](Device/README.md) 的工作区格式、浏览器终端和预览。原生终端、Git RPC、密钥管理与导出留待后续接入。
+
+在 macOS 上用 Node 24.24.0 执行以下检查。同步生成的 WebUI 和 nodejs-project 目录不提交。
+
+```sh
+npm ci --ignore-scripts
+npm test
+node --test engine/test/supervisor.test.mjs engine/test/root.test.mjs
+(cd Device && node test-shell.mjs)
+node scripts/sync-webui.mjs
+bash scripts/build-engine.sh
+```
+
+两份旧目录已迁到 `legacy/Engine` 和 `legacy/Scripts`，避免在不区分大小写的卷上与新运行时冲突。根目录的 `App/`、`PocketLab.xcodeproj` 只用于旧原型。移植的原生内核、兼容模块及构建脚本来自 imsai-sh/fish-pocket，保留 [MIT 许可](native/LICENSE-MIT)。固定的 NodeMobile 源码配方只用于校验发布文件指纹，CI 不执行源码编译。
 
 ## 旧版 SwiftUI 实验
 
@@ -39,13 +54,12 @@ python -m playwright install webkit
 python Tests/Preview.py
 ```
 
-Engine/upstream 下保留了上面指定提交中的六个 TypeScript 文件原文、LICENSE 和 NOTICE.md。Engine/contracts.js 仅适配文本回合所需的错误、ID 和内容处理。Engine/agent.js 负责调用 TurnMachineImpl、parseStructuredPatch 和 derivePatchedContent。打包后的 JS 与演示页包含编译后的上游代码。上游声明涵盖 ZCode 完整产品，其网络及组件清单不等同于本实验的运行依赖。
+legacy/Engine/upstream 下保留了上面指定提交中的六个 TypeScript 文件原文、LICENSE 和 NOTICE.md。legacy/Engine/contracts.js 仅适配文本回合所需的错误、ID 和内容处理。legacy/Engine/agent.js 负责调用 TurnMachineImpl、parseStructuredPatch 和 derivePatchedContent。打包后的 JS 与演示页包含编译后的上游代码。上游声明涵盖 ZCode 完整产品，其网络及组件清单不等同于本实验的运行依赖。
 
 ## 全能签自签
 
 构建仅生成未签名 IPA。GitHub 和本项目不需要接触证书、私钥、密码、描述文件或模型密钥。
 
-- 有 Mac 时，在根目录执行 `bash Scripts/device.sh`，输出为 `dist/PocketLab-unsigned.ipa`。
-- 上传整个工程时，仓库根目录应直接包含 App、PocketLab.xcodeproj 和 .github。通过 Actions → PocketLab unsigned IPA → Run workflow 手动启动。
-- 仅用手机时，使用独立文件 Mobile/iphone.yml。新建有 README 的 GitHub 私有仓库，在默认分支创建 .github/workflows/iphone.yml，粘贴文件文本并提交。无需上传其他文件。再按上一步运行。此文件内置本次工程快照，后续修改 App 后用 `python3 Scripts/mobile.py` 重新生成 dist/iphone.yml。两种工作流任选一种。
+- 有 Mac 时，在根目录执行 `bash legacy/Scripts/device.sh`，输出为 `dist/PocketLab-unsigned.ipa`。
+- 仅用手机时，使用独立文件 Mobile/iphone.yml。新建有 README 的 GitHub 私有仓库，在默认分支创建 .github/workflows/iphone.yml，粘贴文件文本并提交。无需上传其他文件。再按上一步运行。此文件内置本次工程快照，后续修改 App 后用 `python3 legacy/Scripts/mobile.py` 重新生成 dist/iphone.yml。两种工作流任选一种。
 - macOS 运行器可能消耗付费额度。构建完成后，在 Artifacts 下载 PocketLab-iPhone-unsigned，解压得到 IPA。下载保留 7 天。将 IPA 导入全能签，选自己的有效证书和匹配设备、Bundle ID 的描述文件，签名并安装。项目默认标识为 io.pocketlab.demo.local，系统要求 iOS 17 或以上。

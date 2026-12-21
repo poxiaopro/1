@@ -7,7 +7,7 @@ const {buildSync}=require('esbuild')
 // Load the browser bundle in Node without a DOM or any generated test files.
 const {outputFiles}=buildSync({
  entryPoints:['Device/project.js'],bundle:true,write:false,platform:'browser',format:'cjs',
- alias:{'@zcode/contracts':resolve('Engine/contracts.js')}
+ alias:{'@zcode/contracts':resolve('legacy/Engine/contracts.js')}
 })
 const loaded={exports:{}}
 new Function('module',outputFiles[0].text)(loaded)

@@ -17,7 +17,7 @@ jobs:
           cat App/Workspace.swift Tests/Storage.swift > "$RUNNER_TEMP/verify.swift"
           swift "$RUNNER_TEMP/verify.swift"
       - name: Build iPhone app and verify archive
-        run: bash Scripts/device.sh
+        run: bash legacy/Scripts/device.sh
       - uses: actions/upload-artifact@v4
         with:
           name: PocketLab-iPhone-unsigned

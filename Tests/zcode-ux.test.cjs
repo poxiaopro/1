@@ -8,7 +8,7 @@ const {buildSync,transformSync}=require('esbuild')
 const source=name=>readFileSync('Device/'+name,'utf8')
 const mod={exports:{}}
 const build=buildSync({entryPoints:['Device/project.js'],platform:'browser',format:'cjs',bundle:true,write:false,
- alias:{'@zcode/contracts':resolve('Engine/contracts.js')}})
+ alias:{'@zcode/contracts':resolve('legacy/Engine/contracts.js')}})
 runInThisContext('(function(module){'+build.outputFiles[0].text+'\n})')(mod)
 const api=mod.exports
 const {agent,diagnoseProject,reviewSelection,applyReview,normalizeWorkspace,fingerprint,recordRelease,

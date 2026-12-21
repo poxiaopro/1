@@ -3,13 +3,13 @@ from pathlib import Path
 from textwrap import indent
 
 files = [*sorted(Path("App").glob("*.swift")), Path("App/Orbit.html"), Path("App/agent.js"),
-         Path("PocketLab.xcodeproj/project.pbxproj"), Path("Engine/upstream/NOTICE.md"),
-         Path("Engine/upstream/LICENSE"), Path("Scripts/device.sh")]
-workflow = Path(".github/workflows/build.yml").read_text()
+         Path("PocketLab.xcodeproj/project.pbxproj"), Path("legacy/Engine/upstream/NOTICE.md"),
+         Path("legacy/Engine/upstream/LICENSE"), Path("legacy/Scripts/device.sh")]
+workflow = Path("legacy/build.yml").read_text()
 start = workflow.split("      - uses: actions/checkout")[0].replace("contents: read", "contents: none")
 start = start.replace("permissions:\n  contents: none", "permissions: {}")
 end = workflow[workflow.index("      - name: Build iPhone"):workflow.index("      - name: Check simulator")]
-steps = ["mkdir -p App Engine/upstream PocketLab.xcodeproj Scripts"]
+steps = ["mkdir -p App legacy/Engine/upstream PocketLab.xcodeproj legacy/Scripts"]
 for f in files:
     content = f.read_text()
     assert '\nPOCKET_END\n' not in content and '${{' not in content and content.endswith('\n')

@@ -21,8 +21,8 @@ objects = {
 	B0C000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/PageView.swift"; sourceTree = "<group>"; };
 	B0C000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "App/agent.js"; sourceTree = "<group>"; };
 	B0C000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = text.html; path = "App/Orbit.html"; sourceTree = "<group>"; };
-	B0C000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = text; path = "Engine/upstream/LICENSE"; sourceTree = "<group>"; };
-	B0C00000000000000000001A = {isa = PBXFileReference; lastKnownFileType = text; path = "Engine/upstream/NOTICE.md"; sourceTree = "<group>"; };
+	B0C000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = text; path = "legacy/Engine/upstream/LICENSE"; sourceTree = "<group>"; };
+	B0C00000000000000000001A = {isa = PBXFileReference; lastKnownFileType = text; path = "legacy/Engine/upstream/NOTICE.md"; sourceTree = "<group>"; };
 	B0C000000000000000000004 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PocketLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 

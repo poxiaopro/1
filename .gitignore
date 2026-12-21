@@ -5,3 +5,8 @@ DerivedData/
 
 dist/
 build/
+/vendor/
+/ios/PocketLab/Resources/WebUI/
+/ios/PocketLab.xcodeproj/
+*.ipa
+*.ipa.sha256

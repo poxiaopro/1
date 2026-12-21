@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as d:
         if f.is_file():
             assert f.read_bytes() == Path(f.relative_to(d)).read_bytes(), f
     for path in ["App/agent.js","App/Orbit.html","App/PageView.swift","App/Workspace.swift",
-                 "App/PocketLab.swift","PocketLab.xcodeproj/project.pbxproj","Engine/upstream/LICENSE",
-                 "Engine/upstream/NOTICE.md","Scripts/device.sh"]:
+                 "App/PocketLab.swift","PocketLab.xcodeproj/project.pbxproj","legacy/Engine/upstream/LICENSE",
+                 "legacy/Engine/upstream/NOTICE.md","legacy/Scripts/device.sh"]:
         assert (Path(d) / path).is_file()
     print("Embedded iOS project reproduced byte for byte")

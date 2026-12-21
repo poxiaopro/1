@@ -1,0 +1,114 @@
+name: PocketLab 1.0 unsigned IPA
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: pocketlab-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      NODE_VERSION: 24.24.0
+      NODE_MOBILE_VERSION: 24.24.0
+      NODE_MOBILE_INPUTS: 5e64b3d8
+      NODE_MOBILE_SHA256: f0d6932e6d1037c4923e3c333b00e38ec1821e32c1ff33a1353657db50771716
+      LIBGIT2_VERSION: 1.9.7
+      LIBGIT2_SHA256: 1a4fbe7589e814777ae76b64734ad80f4ecad22cd33a22682a2aaea4ae5375e7
+      CI: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            engine/package-lock.json
+      - name: Check toolchain
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          xcodebuild -version | grep -Fx 'Xcode 26.6'
+          xcodebuild -showsdks | grep -i iphone
+          test "$(node -p process.versions.node)" = "$NODE_VERSION"
+          command -v xcodegen || brew install xcodegen
+          command -v cmake || brew install cmake
+      - name: Restore pinned vendor libraries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            vendor/nodejs-mobile
+            vendor/libgit2/libgit2-1.9.7.tar.gz
+            vendor/libgit2/libgit2-1.9.7/COPYING
+            vendor/libgit2/ios-arm64
+            vendor/libgit2/ios-arm64-simulator
+            vendor/libgit2/macos/lib
+            vendor/libgit2/macos/include
+            vendor/libgit2/Libgit2.xcframework
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ env.NODE_MOBILE_VERSION }}-${{ env.NODE_MOBILE_INPUTS }}-${{ env.LIBGIT2_VERSION }}-${{ hashFiles('scripts/*.sh', 'native/**') }}
+      - name: Fetch and verify NodeMobile
+        run: |
+          bash scripts/fetch-nodejs-mobile.sh
+          zip="vendor/nodejs-mobile/nodejs-mobile-${NODE_MOBILE_VERSION}-${NODE_MOBILE_INPUTS}.zip"
+          printf '%s  %s\n' "$NODE_MOBILE_SHA256" "$zip" | shasum -a 256 -c -
+          bash scripts/check-root-imports.sh
+      - name: Verify libgit2 and build host addon
+        run: |
+          archive="vendor/libgit2/libgit2-$LIBGIT2_VERSION.tar.gz"
+          if [[ ! -d vendor/libgit2/Libgit2.xcframework || ! -f vendor/libgit2/macos/lib/libgit2.a ||
+                ! -s vendor/libgit2/libgit2-$LIBGIT2_VERSION/COPYING ]] ||
+             ! printf '%s  %s\n' "$LIBGIT2_SHA256" "$archive" | shasum -a 256 -c -; then
+            bash scripts/build-libgit2.sh
+          fi
+          printf '%s  %s\n' "$LIBGIT2_SHA256" "vendor/libgit2/libgit2-$LIBGIT2_VERSION.tar.gz" | shasum -a 256 -c -
+          bash scripts/build-git-addon.sh
+      - name: Test engine, native Git and five-tab UI
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          (cd engine && npm ci --ignore-scripts --no-audit --no-fund && node --test test/*.test.mjs)
+          npm test
+          (cd Device && node test-shell.mjs)
+          cat App/Workspace.swift Tests/Storage.swift > "$RUNNER_TEMP/verify.swift"
+          swift "$RUNNER_TEMP/verify.swift"
+      - name: Assemble runtime and WebUI
+        run: |
+          bash scripts/build-engine.sh --installed
+          node scripts/sync-webui.mjs
+      - name: Forbidden surface scan
+        run: node --test --test-name-pattern='Forbidden surface' Tests/pocketlab-1.0-p1.test.cjs
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+      - name: Build unsigned arm64 app
+        run: |
+          xcodebuild -project ios/PocketLab.xcodeproj -scheme PocketLab \
+            -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+            CODE_SIGN_IDENTITY='' DEVELOPMENT_TEAM='' ENABLE_USER_SCRIPT_SANDBOXING=NO build
+      - name: Strip signatures, verify Mach-O, deep-sign a copy and package unsigned IPA
+        run: bash scripts/package-ipa.sh
+      - name: Upload IPA and SHA-256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: PocketLab-1.0.0-unsigned
+          path: |
+            PocketLab-1.0.0-unsigned.ipa
+            PocketLab-1.0.0-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30

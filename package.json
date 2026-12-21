@@ -3,12 +3,13 @@
   "version": "1.0.0",
   "scripts": {
     "test": "node --test Tests/*.cjs",
-    "build": "node Engine/build.mjs && node Engine/demo.mjs"
+    "build": "node legacy/Engine/build.mjs && node legacy/Engine/demo.mjs"
   },
   "license": "Apache-2.0",
   "type": "commonjs",
   "devDependencies": {
-    "esbuild": "^0.25.12"
+    "esbuild": "^0.25.12",
+    "yaml": "2.9.1"
   },
   "private": true,
   "dependencies": {

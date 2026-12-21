@@ -15,7 +15,7 @@ run(['node','ui-build.mjs'],check=True)
 copyfile(out/'studio.html',app/'studio.html')
 copyfile(out/'Components.txt',app/'Components.txt')
 for name in ('LICENSE','NOTICE.md'):
-    copyfile('../Engine/upstream/'+name,app/name)
+    copyfile('../legacy/Engine/upstream/'+name,app/name)
 icons={'Pocket60@2x.png':120,'Pocket60@3x.png':180,'Pocket76@2x.png':152,'Pocket83.5@2x.png':167}
 if which('rsvg-convert') and which('convert'):
     for name,width in icons.items():
