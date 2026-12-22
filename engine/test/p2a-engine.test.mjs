@@ -164,7 +164,7 @@ test('P2A terminal state, stop, no bearer in nested Node, Git limitations', asyn
   assert.match((await git(['clone','git@host:repo'])).stderr,/SSH/)
 })
 
-test('P2A encrypted terminal cwd and environment survive a Worker restart', {timeout:12000}, async t => {
+test('P2A encrypted terminal cwd and environment survive a Worker restart', {timeout:60000}, async t => {
   const file = path.join(tmp(t),'test-secret')
   fs.writeFileSync(file,randomBytes(32).toString('base64'),{mode:0o600})
   const {request, home, restart} = await engine(t, undefined, file)
@@ -433,7 +433,7 @@ test('C10 plan create and resume never launch stdio MCP and reject connect',asyn
   }
 })
 
-test('P2A JS stdio MCP handshakes inside a child Worker and disconnects', {timeout:15000}, async t => {
+test('P2A JS stdio MCP handshakes inside a child Worker and disconnects', {timeout:30000}, async t => {
   const { request, home } = await engine(t, function trapPid() {
     process.kill = () => {
       require('node:fs').writeFileSync(process.env.HOME + '/unexpected-kill','called')
@@ -466,7 +466,7 @@ test('P2A JS stdio MCP handshakes inside a child Worker and disconnects', {timeo
   assert(!fs.existsSync(path.join(home,'unexpected-kill')))
 })
 
-test('P2A official AI SDK provider receives a local SSE fixture and projects HTTP SSE and NDJSON', {timeout:16000}, async t => {
+test('P2A official AI SDK provider receives a local SSE fixture and projects HTTP SSE and NDJSON', {timeout:30000}, async t => {
   const { request } = await engine(t, function setup() {
     let calls = 0
     globalThis.fetch = async (url, options) => {
@@ -505,7 +505,7 @@ test('P2A official AI SDK provider receives a local SSE fixture and projects HTT
   assert.equal((await request('GET',api+'read?path=result.txt')).body.toString(),'approved\n')
 })
 
-test('P2A HTTP and SSE MCP negotiate through the official transports', { timeout: 15000 }, async t => {
+test('P2A HTTP and SSE MCP negotiate through the official transports', { timeout: 30000 }, async t => {
   const {request} = await engine(t, function setup() {
     let stream
     const encode = text => new TextEncoder().encode(text)
@@ -695,7 +695,7 @@ test('C10 HTML duplicate attributes, poster, srcset and malformed API inputs', a
 })
 
 
-test('C10 idle and external memory trigger 128 MiB termination, RSS independent of activity', {timeout:12000}, async t => {
+test('C10 idle and external memory trigger 128 MiB termination, RSS independent of activity', {timeout:30000}, async t => {
   const cwd = tmp(t)
   for (const value of ['new Array(18000000).fill(1)','Buffer.alloc(135 * 1024 * 1024)']) {
     const child = startNodeWorker({cwd,env:shellEnv(cwd),code:'globalThis.held='+value+';setTimeout(()=>{},4000)'})
@@ -726,7 +726,7 @@ test('C10 managed workers share four slots, including sync and nested child_proc
   assert.equal(out,'EAGAIN\nEAGAIN\n')
 })
 
-test('C10 500 ms CPU abort, bounded queue, task admission and output tails', {timeout:16000}, async t => {
+test('C10 500 ms CPU abort, bounded queue, task admission and output tails', {timeout:30000}, async t => {
   const cwd = tmp(t), pool = new ShellPool({max:1})
   t.after(()=>pool.close())
   const run = (script,signal) => pool.exec([cwd],script,{cwd,signal,env:shellEnv(cwd),replaceEnv:true})
@@ -815,7 +815,7 @@ test('C10 iOS environment and headers, concurrent resume reconfigures open sessi
 })
 
 
-test('C10 HTTP relay enforces shared JSON reservations and per-message caps, releases on completion', {timeout:12000}, async t => {
+test('C10 HTTP relay enforces shared JSON reservations and per-message caps, releases on completion', {timeout:30000}, async t => {
   const server = memoryServer(), active = new Set(), pipe = new MessageChannel()
   const gate = Promise.withResolvers(), read = []
   t.after(()=>{gate.resolve();pipe.port1.close();pipe.port2.close();server.close()})

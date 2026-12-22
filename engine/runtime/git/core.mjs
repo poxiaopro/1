@@ -117,7 +117,9 @@ export class Git {
     if (!this.driver) this.fatal('Static libgit2 binding unavailable');
     this.signal?.throwIfAborted();
     this.validatePaths();
-    const options = { ...this.repoOptions(), ...extra };
+    const options = Object.fromEntries(
+      Object.entries({ ...this.repoOptions(), ...extra }).filter(([, v]) => v !== undefined),
+    );
     let promise;
     try { promise = this.driver.run(op, list, options); }
     finally { delete options.username; delete options.password; delete options.origin; }

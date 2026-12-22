@@ -1,6 +1,7 @@
 // Branches, checkout, reset, merge, tags, stash, config, remotes, clean, worktrees.
 #include "dsh_git.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1176,15 +1177,18 @@ static int op_worktree(job *j) {
     j_str(b, "path", git_worktree_path(wt));
     j_close(b, '}');
   } else if (strcmp(action, "remove") == 0) {
-    const char *path = arg(j, "path");
+    const char *raw = arg(j, "path");
     // A crash here takes the whole app down: no path matches no worktree.
-    if (!path) path = "";
+    if (!raw) raw = "";
+    char rpath[PATH_MAX], rwpath[PATH_MAX];
+    const char *path = (*raw && realpath(raw, rpath)) ? rpath : raw;
+    size_t n = strlen(path);
+    while (n > 1 && path[n - 1] == '/') n--;
     TRY(git_worktree_list(&names, repo));
     for (size_t i = 0; i < names.count && !wt; i++) {
       if (git_worktree_lookup(&wt, repo, names.strings[i]) < 0) continue;
       const char *wpath = git_worktree_path(wt);
-      size_t n = strlen(path);
-      while (n > 1 && path[n - 1] == '/') n--;
+      if (wpath && realpath(wpath, rwpath)) wpath = rwpath;
       size_t wn = wpath ? strlen(wpath) : 0;
       while (wn > 1 && wpath[wn - 1] == '/') wn--;
       if (!n || wn != n || memcmp(wpath, path, n) != 0) {
@@ -1193,7 +1197,7 @@ static int op_worktree(job *j) {
       }
     }
     if (!wt) {
-      rc = fail(j, "notworktree", "'%s' is not a working tree", path);
+      rc = fail(j, "notworktree", "'%s' is not a working tree", raw);
       goto done;
     }
     if (!arg_flag(j, "force")) {

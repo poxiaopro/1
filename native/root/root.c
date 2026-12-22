@@ -259,6 +259,15 @@ __attribute__((constructor)) static void resolveLibc(void) {
   RESOLVE(chflags); RESOLVE(lchflags); RESOLVE(lchmod); RESOLVE(faccessat); RESOLVE(fchmodat); RESOLVE(fchownat);
   RESOLVE(fstatat); RESOLVE(mkdirat); RESOLVE(mkfifoat); RESOLVE(mknodat); RESOLVE(unlinkat); RESOLVE(readlinkat);
   RESOLVE(renameat); RESOLVE(linkat); RESOLVE(pthread_create); RESOLVE(openat);
+#if defined(__x86_64__)
+  // x86_64 libSystem's plain stat/lstat/fstatat/opendir/scandir/statfs are the
+  // legacy 32-bit-inode variants; dlsym returns those while modern code (and our
+  // headers) use the $INODE64 ABI with different struct layouts.
+#define RESOLVE_INODE64(name) *(void **)&real_##name = dlsym(system, #name "$INODE64")
+  RESOLVE_INODE64(lstat); RESOLVE_INODE64(stat); RESOLVE_INODE64(fstatat);
+  RESOLVE_INODE64(opendir); RESOLVE_INODE64(scandir); RESOLVE_INODE64(statfs);
+#undef RESOLVE_INODE64
+#endif
   *(void **)&real_fopenExtended = dlsym(system, "fopen$DARWIN_EXTSN");
   if (real_fopenExtended == NULL) real_fopenExtended = real_fopen;
   *(void **)&real_realpath = dlsym(system, "realpath$DARWIN_EXTSN");
@@ -291,29 +300,36 @@ static int checkLinks(char *path, size_t base) {
 // The definitions dyld binds to. Exported under libc's names; `dsh_` only keeps
 // them from colliding with the SDK's declarations here.
 #define EXPORT(symbol) __asm__("_" symbol) __attribute__((visibility("default")))
+#if defined(__x86_64__)
+#define INODE64_SYMBOL(name) name "$INODE64"
+#else
+#define INODE64_SYMBOL(name) name
+#endif
 
-#define ONE_PATH(type, failure, name, parameters, arguments)                 \
-  type dsh_##name parameters EXPORT(#name);                                  \
+#define ONE_PATH_AS(type, failure, name, symbol, parameters, arguments)      \
+  type dsh_##name parameters EXPORT(symbol);                                 \
   type dsh_##name parameters {                                               \
     char buffer[PATH_MAX];                                                   \
     const char *mapped = toReal(path, buffer);                               \
     if (mapped == NULL) return failure;                                      \
     return real_##name arguments;                                            \
   }
+#define ONE_PATH(type, failure, name, parameters, arguments)                 \
+  ONE_PATH_AS(type, failure, name, #name, parameters, arguments)
 
 ONE_PATH(int, -1, access, (const char *path, int mode), (mapped, mode))
 ONE_PATH(int, -1, chmod, (const char *path, mode_t mode), (mapped, mode))
 ONE_PATH(int, -1, chown, (const char *path, uid_t owner, gid_t group), (mapped, owner, group))
 ONE_PATH(int, -1, lchown, (const char *path, uid_t owner, gid_t group), (mapped, owner, group))
-ONE_PATH(int, -1, lstat, (const char *path, struct stat *result), (mapped, result))
+ONE_PATH_AS(int, -1, lstat, INODE64_SYMBOL("lstat"), (const char *path, struct stat *result), (mapped, result))
 ONE_PATH(int, -1, mkdir, (const char *path, mode_t mode), (mapped, mode))
-ONE_PATH(DIR *, NULL, opendir, (const char *path), (mapped))
+ONE_PATH_AS(DIR *, NULL, opendir, INODE64_SYMBOL("opendir"), (const char *path), (mapped))
 ONE_PATH(long, -1, pathconf, (const char *path, int name), (mapped, name))
 ONE_PATH(int, -1, remove, (const char *path), (mapped))
-ONE_PATH(int, -1, stat, (const char *path, struct stat *result), (mapped, result))
-ONE_PATH(int, -1, statfs, (const char *path, struct statfs *result), (mapped, result))
+ONE_PATH_AS(int, -1, stat, INODE64_SYMBOL("stat"), (const char *path, struct stat *result), (mapped, result))
+ONE_PATH_AS(int, -1, statfs, INODE64_SYMBOL("statfs"), (const char *path, struct statfs *result), (mapped, result))
 ONE_PATH(int, -1, utimes, (const char *path, const struct timeval times[2]), (mapped, times))
-ONE_PATH(int, -1, scandir,
+ONE_PATH_AS(int, -1, scandir, INODE64_SYMBOL("scandir"),
          (const char *path, struct dirent ***list, int (*select)(const struct dirent *),
           int (*compare)(const struct dirent **, const struct dirent **)),
          (mapped, list, select, compare))
@@ -325,20 +341,22 @@ ONE_PATH(int, -1, lchflags, (const char *path, unsigned int flags), (mapped, fla
 ONE_PATH(int, -1, lchmod, (const char *path, mode_t mode), (mapped, mode))
 
 // The *at family: resolve descriptor-relative names inside the same view.
-#define AT_PATH(type, failure, name, parameters, arguments)                  \
-  type dsh_##name parameters EXPORT(#name);                                  \
+#define AT_PATH_AS(type, failure, name, symbol, parameters, arguments)       \
+  type dsh_##name parameters EXPORT(symbol);                                 \
   type dsh_##name parameters {                                               \
     char buffer[PATH_MAX];                                                   \
     const char *mapped = atToReal(directory, path, buffer);                  \
     if (mapped == NULL) return failure;                                      \
     return real_##name arguments;                                            \
   }
+#define AT_PATH(type, failure, name, parameters, arguments)                  \
+  AT_PATH_AS(type, failure, name, #name, parameters, arguments)
 
 AT_PATH(int, -1, faccessat, (int directory, const char *path, int mode, int flags), (directory, mapped, mode, flags))
 AT_PATH(int, -1, fchmodat, (int directory, const char *path, mode_t mode, int flags), (directory, mapped, mode, flags))
 AT_PATH(int, -1, fchownat, (int directory, const char *path, uid_t owner, gid_t group, int flags),
         (directory, mapped, owner, group, flags))
-AT_PATH(int, -1, fstatat, (int directory, const char *path, struct stat *result, int flags), (directory, mapped, result, flags))
+AT_PATH_AS(int, -1, fstatat, INODE64_SYMBOL("fstatat"), (int directory, const char *path, struct stat *result, int flags), (directory, mapped, result, flags))
 AT_PATH(int, -1, mkdirat, (int directory, const char *path, mode_t mode), (directory, mapped, mode))
 AT_PATH(int, -1, mkfifoat, (int directory, const char *path, mode_t mode), (directory, mapped, mode))
 AT_PATH(int, -1, mknodat, (int directory, const char *path, mode_t mode, dev_t device), (directory, mapped, mode, device))

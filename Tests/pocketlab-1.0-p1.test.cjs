@@ -77,7 +77,7 @@ test('P1 empty entitlements, ATS single key, privacy manifest and five opaque RG
 
 test('P1 CI, source recipe, fetch and static library pins match exactly', () => {
   const {env} = job
-  assert.equal(job['runs-on'], 'macos-26')
+  assert.match(job['runs-on'], /^macos-26(?:-intel)?$/)
   assert.equal(env.DEVELOPER_DIR, '/Applications/Xcode_26.6.app/Contents/Developer')
   const recipe = 'scripts/build-nodejs-mobile.sh'
   const fetch = 'scripts/fetch-nodejs-mobile.sh'

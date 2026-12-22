@@ -569,8 +569,9 @@ static napi_value run(napi_env env, napi_callback_info info) {
     bool has;
     if (napi_has_named_property(env, argv[2], option_names[i], &has) != napi_ok) goto invalid;
     if (!has) continue;
-    if (napi_get_named_property(env, argv[2], option_names[i], &value) != napi_ok ||
-        !(j->opt[i] = string_value(env, value, &budget))) goto invalid;
+    if (napi_get_named_property(env, argv[2], option_names[i], &value) != napi_ok) goto invalid;
+    if (has_type(env, value, napi_undefined)) continue;
+    if (!(j->opt[i] = string_value(env, value, &budget))) goto invalid;
     if (!*j->opt[i]) { free(j->opt[i]); j->opt[i] = NULL; }
   }
 
