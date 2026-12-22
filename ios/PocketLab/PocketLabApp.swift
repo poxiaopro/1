@@ -13,7 +13,7 @@ struct PocketLabApp: App {
                     } else {
                         Circle().fill(engine.healthy ? Color.mint : .orange).frame(width: 8, height: 8)
                     }
-                    Text(engine.status).font(.caption.monospacedDigit()).lineLimit(2)
+                    Text(engine.status).font(.caption.monospacedDigit()).lineLimit(engine.healthy ? 2 : 6).textSelection(.enabled)
                     Spacer()
                     Button(action: engine.restart) {
                         Label("重启引擎", systemImage: "arrow.clockwise").font(.caption)

@@ -51,6 +51,14 @@ export async function supervise({
   }
   const workspaceRoot = path.join(env.HOME, 'workspaces')
   for (const dir of [workspaceRoot, env.TMPDIR]) fs.mkdirSync(dir, { recursive: true })
+  const diagFile = path.join(directory, 'engine-diag.txt')
+  const recordDiag = text => {
+    try {
+      const clean = String(text ?? '').replaceAll(token, '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 400)
+      fs.writeFileSync(diagFile, clean, { mode: 0o600 })
+    } catch {}
+  }
+  recordDiag('main:init')
 
   let port, current, retry, closed = false
   let nextID = 0
@@ -77,6 +85,7 @@ export async function supervise({
   })
   files.clear()
   port = await listen(server)
+  recordDiag('main:listen:' + port)
   const startedAt = Date.now()
   // A Worker could replace the file even before Swift's first successful read.
   const mac = createHmac('sha256', token).update('PocketLab:' + port + ':' + startedAt).digest('base64')
@@ -93,6 +102,7 @@ export async function supervise({
   function start() {
     const startedAt = Date.now()
     const id = ++generation
+    recordDiag('worker:spawn:' + id)
     let worker
     try {
       worker = createWorker({
@@ -100,6 +110,7 @@ export async function supervise({
         workerData: { generation: id, workspaceRoot, nativeModel:!!models },
       })
     } catch (error) {
+      recordDiag('worker:spawn-err:' + (error.code ?? error.name) + ':' + error.message)
       console.error('Worker start failed', error.code)
       schedule('crash', 0)
       return
@@ -139,7 +150,8 @@ export async function supervise({
     current = { forward, stop, health, ready: false, exited: new Promise(resolve => worker.once('exit', resolve)) }
     worker.on('message', message => {
       if (reason) return
-      if (message?.type === 'ready') { current.ready = true; return }
+      if (message?.type === 'stage') { recordDiag('boot:' + message.stage); return }
+      if (message?.type === 'ready') { current.ready = true; recordDiag('worker:ready:' + id); return }
       if (message?.type !== 'health') return
       const res = pending.get(message.id)
       if (!res) return
@@ -151,8 +163,12 @@ export async function supervise({
         dshGitReady: message.dshGitReady === true,
       }))
     })
-    worker.on('error', error => console.error('Engine worker failed', error.code ?? error.name))
-    worker.once('exit', () => {
+    worker.on('error', error => {
+      recordDiag('worker:error:' + (error.code ?? error.name) + ':' + (error.message ?? error))
+      console.error('Engine worker failed', error.code ?? error.name)
+    })
+    worker.once('exit', code => {
+      if (!current?.ready && !reason) recordDiag('worker:exit:code=' + code)
       clearTimeout(deadline)
       stopObserving()
       unavailable()

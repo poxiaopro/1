@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Combine
 import Security
+import os
 #if !POCKETLAB_HOST_TEST
 import NodeMobile
 #endif
@@ -39,6 +40,26 @@ final class NodeEngine: ObservableObject {
     private(set) var client: EngineControlClient?
     private let watchdog = MemoryWatchdog()
     @Published private(set) var readyForUI = false
+    private var lastProbeError = ""
+    private static let logger = Logger(subsystem: "dev.pocketlab.app", category: "engine")
+
+    private enum ProbeError: LocalizedError {
+        case invalidListener
+        case healthMismatch(String)
+        var errorDescription: String? {
+            switch self {
+            case .invalidListener: return "engine.json HMAC/端口校验失败"
+            case .healthMismatch(let detail): return "health 校验失败(\(detail))"
+            }
+        }
+    }
+
+    private func readDiag() -> String {
+        let url = EnginePaths.real(EnginePaths.shared + "/engine-diag.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return "无 diag" }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "空 diag" : String(trimmed.prefix(240))
+    }
 
     func start() {
         guard !started else { return }
@@ -51,6 +72,7 @@ final class NodeEngine: ObservableObject {
         let token = bytes.map { String(format: "%02x", $0) }.joined()
         do {
             try EnginePaths.install()
+            try? FileManager.default.removeItem(at: EnginePaths.real(EnginePaths.shared + "/engine-diag.txt"))
             try EngineCredential.install()
         } catch {
             status = "无法准备本地工作区"
@@ -110,7 +132,7 @@ final class NodeEngine: ObservableObject {
             let message = Data("PocketLab:\(listener.port):\(listener.startedAt)".utf8)
             guard (1...65535).contains(listener.port),
                   HMAC<SHA256>.isValidAuthenticationCode(listener.mac, authenticating: message,
-                      using: SymmetricKey(data: Data(token.utf8))) else { return nil }
+                      using: SymmetricKey(data: Data(token.utf8))) else { throw ProbeError.invalidListener }
             pinnedPort = listener.port
         }
         guard let port = pinnedPort else { return nil }
@@ -119,13 +141,36 @@ final class NodeEngine: ObservableObject {
         }
         guard let result = try await client?.health() else { return nil }
         guard result.ok, result.port == port, result.generation > waitingForNewerThan, result.generation >= generation,
-              result.workspaceRoot == EnginePaths.workspaces else { return nil }
+              result.workspaceRoot == EnginePaths.workspaces else {
+            throw ProbeError.healthMismatch("ok=\(result.ok) p=\(result.port)/\(port) g=\(result.generation)/\(waitingForNewerThan) ws=\(result.workspaceRoot)")
+        }
         return result
     }
 
+    private func describe(_ error: Error) -> String {
+        switch error {
+        case LabError.status(let code): return "HTTP \(code)"
+        case let urlError as URLError: return "URLError(\(urlError.code.rawValue))"
+        default: return String(describing: error).prefix(120).description
+        }
+    }
+
     private func poll(token: String) async {
+        var lastLogged = ""
         while !exited {
-            let result = try? await probe(token: token)
+            var result: EngineHealth?
+            do {
+                result = try await probe(token: token)
+                lastProbeError = ""
+            } catch {
+                lastProbeError = describe(error)
+                let diag = readDiag()
+                let line = "probe fail: \(lastProbeError) | \(diag)"
+                if line != lastLogged {
+                    lastLogged = line
+                    Self.logger.error("\(line, privacy: .public)")
+                }
+            }
             if exited { return }
             if let result, result.generation > waitingForNewerThan {
                 generation = result.generation
@@ -149,7 +194,8 @@ final class NodeEngine: ObservableObject {
                 }
             } else if Date().timeIntervalSince(waitingSince) >= 20 {
                 healthy = false
-                status = "引擎响应超时"
+                let diag = readDiag()
+                status = "引擎响应超时 · \(lastProbeError.isEmpty ? "无响应" : lastProbeError) · \(diag)"
                 canRestart = generation > waitingForNewerThan
             } else if healthy {
                 healthy = false
