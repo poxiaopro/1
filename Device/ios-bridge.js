@@ -71,7 +71,9 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
   if(!prior?.lazy)return
   const value=await readText(project.id,path,prior.size)
   if(project.files[path]!==prior)return
-  project.files[path]=known.get(project.id)[path]=value
+  project.files[path]=value
+  const cache=known.get(project.id)
+  if(cache?.[path]===prior)cache[path]=value
  }
  async function readFiles(projectId){
   const files=Object.create(null),folders=['']
@@ -141,21 +143,26 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
     await studio('workspaces.create',{meta:{id,name:meta.name}})
     known.set(id,Object.create(null))
    }
-   const before=known.get(id)
-   if(files&&before){
-    for(const [path,content] of Object.entries(files)){
+   // Only a load exposes disk paths to the editor. A retry must never
+   // acquire deletion rights over files created by a terminal in between.
+   const before=known.get(id)??Object.create(null)
+   const next=files&&Object.assign(Object.create(null),files)
+   if(next){
+    const removed=Object.keys(before).filter(path=>!Object.hasOwn(next,path))
+    for(const [path,content] of Object.entries(next)){
      if(typeof content!=='string'||before[path]===content)continue
      await fsWriteChunked(id,path,content)
-     before[path]=content
+     // A partial save must retry this path even if the edit is reverted.
+     before[path]=undefined
     }
-    for(const path of Object.keys(before)){
-     if(Object.hasOwn(files,path))continue
+    for(const path of removed){
      await engine('fs.delete',{projectId:id,path})
      delete before[path]
     }
    }
    if(selected||files)await studio('storeWorkspace',{projectId:id,meta:{...meta,active:selected,
     ...(selected?{preferences:{options:db.options,skills:db.skills,servers:servers||{}}}:{})}})
+   if(next)known.set(id,next)
   }
   for(const id of known.keys())if(!db.projects.some(p=>p.id===id)){
    await studio('workspaces.delete',{projectId:id})
@@ -244,7 +251,7 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
   const result=await (id?miniapps.publish({...options,id}):miniapps.create(options))
   return {...result,snapshotId}
  }
- async function agent({project,profileId,confirmedHTTP='',prompt,signal,approve,onText,onEvent,onSession}){
+ async function agent({project,profileId,confirmedHTTP='',prompt,signal,approve,onText,onEvent,onSession,onTurnEnd}){
   const projectId=project.id,thread=project.threadId
   const sessions=project.coreSessions??={}
   const previous=Object.hasOwn(sessions,thread)?sessions[thread]:null
@@ -279,7 +286,7 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
    if(type==='tool.updated'&&payload.toolCallId){
     if(['Write','Edit','Bash'].includes(payload.toolName))mutations.add(payload.toolCallId)
     if(payload.result?.success&&mutations.delete(payload.toolCallId)){
-     return readFiles(projectId).then(files=>{if(!signal.aborted)project.files=files})
+     return readFiles(projectId).then(files=>{if(!signal.aborted)project.files=files}).catch(()=>{})
     }
    }
    if(type==='permission.request'){
@@ -287,7 +294,7 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
     permissions=permissions.then(async()=>{
      if(signal.aborted)return
      const allowed=mode!=='plan'&&await approve(payload,signal)==='allow'
-     if(!signal.aborted)await engine('agent.permission',{sid,requestId:payload.requestId,decision:allowed?'allow':'deny'})
+     if(!signal.aborted&&turns.has(requestId))await engine('agent.permission',{sid,requestId:payload.requestId,decision:allowed?'allow':'deny'})
     }).catch(error=>{stop(error);engine('agent.cancel',{sid}).catch(()=>{})})
     return permissions
    }
@@ -302,7 +309,8 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
   }finally{
    turns.delete(requestId)
    signal.removeEventListener('abort',cancel)
-   project.files=await readFiles(projectId)
+   onTurnEnd?.()
+   try{project.files=await readFiles(projectId)}catch{}
   }
  }
  window.PocketLabTransport={receive}

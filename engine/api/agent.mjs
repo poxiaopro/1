@@ -6,9 +6,10 @@ export async function agent(ctx, ws, host, resource, sid, action) {
   const { method } = ctx
   if (resource === 'skills' && method === 'GET') return host.skills(ws.resolve(projectId))
   if (resource === 'mcp') {
-    const { app } = host.get(data.sessionId ?? data.sid)
+    const { app, mode } = host.get(data.sessionId ?? data.sid)
     if (method === 'GET') return { servers: await app.listMcpServers() }
     check(method === 'POST' && ['connect','disconnect'].includes(data.action))
+    check(mode !== 'plan' || data.action !== 'connect', 403, 'This session is read-only')
     host.validateMcpName(data.name)
     return data.action === 'connect' ? app.connectMcpServer(data.name) : app.disconnectMcpServer(data.name)
   }

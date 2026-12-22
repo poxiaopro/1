@@ -1,6 +1,6 @@
-import fs from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
 import path from 'node:path'
-import { check, safe } from './fs.mjs'
+import { check, safe, readChunks } from './fs.mjs'
 import { types } from './previews.mjs'
 
 // Keep the input tags intact apart from their local resource URLs. This
@@ -51,10 +51,10 @@ async function resourceURL(root,entry,url,put) {
   const relative = resource.startsWith('/') ? resource.slice(1) : path.join(path.dirname(entry), resource)
   const file = safe(root, relative)
   const type = types[path.extname(relative).toLowerCase().slice(1)]
-  check(typeof type === 'string' && fs.statSync(file).isFile(), 415)
+  check(typeof type === 'string', 415)
   await put('data:' + type.split(';')[0] + ';base64,')
   let rest = Buffer.alloc(0)
-  for await (let data of fs.createReadStream(file, { flags: fs.constants.O_NOFOLLOW })) {
+  for await (let data of readChunks(file)) {
     if (rest.length) data = Buffer.concat([rest,data])
     const limit = data.length - data.length % 3
     await put(data.toString('base64',0,limit))
@@ -65,11 +65,11 @@ async function resourceURL(root,entry,url,put) {
 
 export async function html(root, entry, put) {
   const file = safe(root, entry)
-  check(fs.statSync(file).isFile())
+  const decoder = new StringDecoder()
   // Carry an unfinished opening tag or closing delimiter across input chunks.
   let buffer = '', close
-  for await (const chunk of fs.createReadStream(file, { encoding:'utf8', flags:fs.constants.O_NOFOLLOW })) {
-    buffer += chunk
+  for await (const chunk of readChunks(file)) {
+    buffer += decoder.write(chunk)
     while (buffer) {
       if (close) {
         const match = close.exec(buffer)
@@ -99,5 +99,6 @@ export async function html(root, entry, put) {
       buffer = buffer.slice(tag.length)
     }
   }
+  buffer += decoder.end()
   if (buffer) await put(buffer)
 }

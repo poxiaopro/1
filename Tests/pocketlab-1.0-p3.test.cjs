@@ -2,7 +2,6 @@ const test=require('node:test')
 const assert=require('node:assert/strict')
 const {readFileSync}=require('node:fs')
 const {resolve}=require('node:path')
-const {execFileSync}=require('node:child_process')
 const {runInNewContext}=require('node:vm')
 const {buildSync,transformSync}=require('esbuild')
 const {Element,templateElement,htmlTree}=require('./support/studio-dom.cjs')
@@ -10,7 +9,7 @@ const source=name=>readFileSync('Device/'+name,'utf8')
 const bundle=name=>buildSync({entryPoints:['Device/'+name],bundle:true,write:false,format:'cjs',
  alias:{'@zcode/contracts':resolve('legacy/Engine/contracts.js')}}).outputFiles[0].text
 const projectCode=bundle('project.js'),bridgeCode=bundle('ios-bridge.js'),settingsCode=bundle('settings.js')
-const studioCode=transformSync(source('studio.js')+'\nexport {tab,openPath,persist,runCommand};export const current=()=>proj',{format:'cjs'}).code
+const studioCode=transformSync(source('studio.js')+'\nexport {tab,openPath,persist,runCommand,nativeGit};export const current=()=>proj',{format:'cjs'}).code
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 Object.assign(Element.prototype,{focus(){},select(){},getBoundingClientRect(){return {x:0,y:0,width:300,height:500}}})
 class Observer{observe(){} disconnect(){}}
@@ -25,7 +24,7 @@ async function ui(files={'main.ts':'const n=1'}){
   switch(m.op){
    case 'loadWorkspace':return {schema:2,projects:[{id:'p',name:'Test',updated:1}],activeProjectId:'p'}
    case 'loadProfile':return {profiles:[{profileId:'profile',address:'https://gateway.invalid/v1',model:'fixture'}]}
-   case 'fs.list':return {files:Object.entries(files).map(([path,s])=>({path,size:Buffer.byteLength(s),type:'file'}))}
+   case 'fs.list':if(mock.failRefresh)throw Error('refresh failed');return {files:Object.entries(files).map(([path,s])=>({path,size:Buffer.byteLength(s),type:'file'}))}
    case 'fs.read':{
     let data=Buffer.from(files[m.path])
     if(m.range){
@@ -34,7 +33,9 @@ async function ui(files={'main.ts':'const n=1'}){
     }
     return {dataB64:data.toString('base64')}
    }
+   case 'fs.delete':delete files[m.path];return {}
    case 'fs.write':
+    if(mock.failWrite&&mock.failWrite===m.path)throw Error('write failed')
     if(m.abort)return {ok:true}
     if(m.dataB64){
      mock.abortUpload?.()
@@ -55,7 +56,7 @@ async function ui(files={'main.ts':'const n=1'}){
    case 'run':
     window.PocketLabTransport.receive({channel:'terminal',requestId:m.requestId,event:{type:'listening',port:3456}})
     return new Promise(resolve=>mock.end=()=>resolve({exitCode:0,cwd:'/'}))
-   case 'git.run':return {stdout:m.args[0]==='remote'?'https://git.invalid/org/test.git\n':'ok',exitCode:0}
+   case 'git.run':if(mock.failGit)throw Error('failed git');return {stdout:m.args[0]==='remote'?'https://git.invalid/org/test.git\n':'ok',exitCode:0}
    case 'miniapps.list':return {miniapps:[app]}
    case 'miniapps.create':case 'miniapps.publish':case 'miniapps.get':return app
    case 'saveCopy':return 'saved'
@@ -126,6 +127,55 @@ test('P3 guarded approval, rejection, refresh and stop while waiting for permiss
  assert.ok(u.calls.indexOf(ops('snapshots.create')[0])<u.calls.indexOf(ops('agent.turn')[0]))
  u.tab('files');assert.equal(u.editors.at(-1).doc,'changed')
 })
+test('C10 rejected turn closes pending permission and never sends stale allow',async()=>{
+ const u=await ui()
+ let stale
+ u.turn=async emit=>{
+  void emit('permission.request',{toolName:'Write',input:{},requestId:'orphan'})
+  await Promise.resolve()
+  assert.equal(u.el('permission').open,true)
+  stale=u.el('allowTool').onclick
+  throw Error('turn rejected')
+ }
+ await u.send();await tick()
+ assert.equal(u.el('permission').open,false)
+ stale();await tick()
+ assert.equal(u.ops('agent.permission').length,0)
+})
+test('C10 refresh failure preserves SSE and successful result',async()=>{
+ const u=await ui()
+ u.turn=async emit=>{
+  u.failRefresh=true
+  await emit('tool.updated',{toolName:'Write',toolCallId:'w',result:{success:true}})
+  await emit('turn.completed',{response:'after refresh'})
+ }
+ await u.send();await tick()
+ assert.equal(u.current().chat.at(-1).content,'after refresh')
+})
+test('C10 Git and refresh errors leave an interactive return button',async()=>{
+ const u=await ui()
+ u.failGit=u.failRefresh=true
+ await u.nativeGit(['checkout','test'])
+ assert.match(u.el('panelBody').textContent,/Git 操作失败/)
+ assert.match(u.el('panelBody').textContent,/文件刷新失败/)
+ assert.ok(u.el('panelBody').querySelectorAll('button').some(b=>b.textContent==='返回 Git'))
+})
+
+test('C10 partial save retries writes without deleting new terminal files',async()=>{
+ const u=await ui({'main.ts':'old','removed.ts':'known'})
+ const db={active:'p',projects:[{id:'p',files:{'main.ts':'new','bad.ts':'bad'}}]}
+ u.failWrite='bad.ts'
+ await assert.rejects(u.ios.save(db),/write failed/)
+ u.files['main.ts']='changed on disk'
+ u.files['terminal.ts']='external'
+ u.failWrite=null
+ await u.ios.save(db)
+ assert.equal(u.files['main.ts'],'new')
+ assert.equal(u.files['terminal.ts'],'external')
+ assert.deepEqual(u.ops('fs.delete').map(m=>m.path),['removed.ts'])
+ assert.equal(u.ops('workspaces.create').length,0)
+})
+
 test('P3 plan, official event sequence, collapsed thought, tool jumps, failure and child progress',async()=>{
  const u=await ui(),{el}=u
  u.tab('chat');await el('mode').onclick();await u.click('只读规划')
@@ -225,10 +275,14 @@ test('P3 MiniApp manager opens, publishes, exports frozen HTML and ZIP, deletes'
  await click('删除');await click('确认')
  assert.equal(ops('miniapps.delete')[0].id,'one')
 })
-test('P3 synchronized 1.0 WebUI has complete offline CSP and CI stages',()=>{
- execFileSync(process.execPath,['scripts/sync-webui.mjs'])
- const page=readFileSync('ios/PocketLab/Resources/WebUI/studio.html','utf8')
- assert.ok(page===readFileSync('dist/device/studio.html','utf8'))
+test('P3 synchronized 1.0 WebUI has complete offline CSP and CI stages',async()=>{
+ const {buildStudioHtml}=await import('../Device/ui-build.mjs')
+ const {html:page,notices}=await buildStudioHtml({ios:true})
+ for(const dir of ['dist/device','ios/PocketLab/Resources/WebUI']){
+  for(const [name,content] of [['studio.html',page],['Components.txt',notices]]){
+   assert.ok(Buffer.from(content).equals(readFileSync(resolve(dir,name))),dir+'/'+name+' is stale')
+  }
+ }
  assert.ok(page.includes('v1.0.0')&&!page.includes('unsafe-eval'))
  const csp=page.match(/Content-Security-Policy" content="([^"]+)"/)[1]
  for(const rule of ["default-src 'none'","script-src 'unsafe-inline'","style-src 'unsafe-inline'","connect-src 'none'","img-src data: blob:","frame-src 'self' about:","worker-src blob:","base-uri 'none'","form-action 'none'"])assert.ok(csp.includes(rule))

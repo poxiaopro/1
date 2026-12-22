@@ -310,10 +310,8 @@ ONE_PATH(int, -1, mkdir, (const char *path, mode_t mode), (mapped, mode))
 ONE_PATH(DIR *, NULL, opendir, (const char *path), (mapped))
 ONE_PATH(long, -1, pathconf, (const char *path, int name), (mapped, name))
 ONE_PATH(int, -1, remove, (const char *path), (mapped))
-ONE_PATH(int, -1, rmdir, (const char *path), (mapped))
 ONE_PATH(int, -1, stat, (const char *path, struct stat *result), (mapped, result))
 ONE_PATH(int, -1, statfs, (const char *path, struct statfs *result), (mapped, result))
-ONE_PATH(int, -1, unlink, (const char *path), (mapped))
 ONE_PATH(int, -1, utimes, (const char *path, const struct timeval times[2]), (mapped, times))
 ONE_PATH(int, -1, scandir,
          (const char *path, struct dirent ***list, int (*select)(const struct dirent *),
@@ -344,7 +342,6 @@ AT_PATH(int, -1, fstatat, (int directory, const char *path, struct stat *result,
 AT_PATH(int, -1, mkdirat, (int directory, const char *path, mode_t mode), (directory, mapped, mode))
 AT_PATH(int, -1, mkfifoat, (int directory, const char *path, mode_t mode), (directory, mapped, mode))
 AT_PATH(int, -1, mknodat, (int directory, const char *path, mode_t mode, dev_t device), (directory, mapped, mode, device))
-AT_PATH(int, -1, unlinkat, (int directory, const char *path, int flags), (directory, mapped, flags))
 AT_PATH(int, -1, utimensat, (int directory, const char *path, const struct timespec times[2], int flags),
         (directory, mapped, times, flags))
 
@@ -385,15 +382,57 @@ int dsh_openat(int directory, const char *path, int flags, ...) {
   return checkedOpen(directory, mapped, flags, mode);
 }
 
+// Resolve and pin each parent before using only a single leaf in *at.
+static int pinParent(int directory, const char *path, char *buffer, const char **leaf) {
+  if (!path || !*path) { errno = path ? ENOENT : EINVAL; return -1; }
+  const char *last = strrchr(path, '/');
+  last = last ? last + 1 : path;
+  if (!strcmp(last, ".") || !strcmp(last, "..")) return denied();
+  if (!atToReal(directory, path, buffer)) return -1;
+  char *slash = strrchr(buffer, '/');
+  if (!slash || slash == buffer || !slash[1]) return denied();
+  *leaf = slash + 1;
+  *slash = '\0';
+  if (directory != AT_FDCWD && !strchr(path, '/')) return fcntl(directory, F_DUPFD_CLOEXEC, 0);
+  return checkedOpen(AT_FDCWD, buffer, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+}
+
+int dsh_unlinkat(int directory, const char *path, int flags) EXPORT("unlinkat");
+int dsh_unlinkat(int directory, const char *path, int flags) {
+  if (!installed) return real_unlinkat(directory, path, flags);
+  char buffer[PATH_MAX];
+  const char *leaf;
+  int parent = pinParent(directory, path, buffer, &leaf);
+  if (parent < 0) return -1;
+  int rc = real_unlinkat(parent, leaf, flags), saved = errno;
+  close(parent);
+  errno = saved;
+  return rc;
+}
+
+int dsh_unlink(const char *path) EXPORT("unlink");
+int dsh_unlink(const char *path) {
+  return installed ? dsh_unlinkat(AT_FDCWD, path, 0) : real_unlink(path);
+}
+
+int dsh_rmdir(const char *path) EXPORT("rmdir");
+int dsh_rmdir(const char *path) {
+  return installed ? dsh_unlinkat(AT_FDCWD, path, AT_REMOVEDIR) : real_rmdir(path);
+}
+
 int dsh_renameat(int fromDirectory, const char *from, int toDirectory, const char *to) EXPORT("renameat");
 int dsh_renameat(int fromDirectory, const char *from, int toDirectory, const char *to) {
+  if (!installed) return real_renameat(fromDirectory, from, toDirectory, to);
   char first[PATH_MAX], second[PATH_MAX];
-  const char *mappedFrom = atToReal(fromDirectory, from, first), *mappedTo = atToReal(toDirectory, to, second);
-  if (!mappedFrom || !mappedTo) return -1;
-  // Keep descriptor-relative leaf renames pinned to their checked parents.
-  if (fromDirectory != AT_FDCWD && !strchr(from, '/')) mappedFrom = from;
-  if (toDirectory != AT_FDCWD && !strchr(to, '/')) mappedTo = to;
-  return real_renameat(fromDirectory, mappedFrom, toDirectory, mappedTo);
+  const char *src, *dst;
+  int a = pinParent(fromDirectory, from, first, &src);
+  if (a < 0) return -1;
+  int b = pinParent(toDirectory, to, second, &dst);
+  int rc = b < 0 ? -1 : real_renameat(a, src, b, dst), saved = errno;
+  if (b >= 0) close(b);
+  close(a);
+  errno = saved;
+  return rc;
 }
 
 int dsh_linkat(int fromDirectory, const char *from, int toDirectory, const char *to, int flags) EXPORT("linkat");
@@ -449,9 +488,7 @@ int dsh_link(const char *from, const char *to) {
 
 int dsh_rename(const char *from, const char *to) EXPORT("rename");
 int dsh_rename(const char *from, const char *to) {
-  char first[PATH_MAX], second[PATH_MAX];
-  const char *mappedFrom = toReal(from, first), *mappedTo = toReal(to, second);
-  return mappedFrom == NULL || mappedTo == NULL ? -1 : real_rename(mappedFrom, mappedTo);
+  return installed ? dsh_renameat(AT_FDCWD, from, AT_FDCWD, to) : real_rename(from, to);
 }
 
 char *dsh_getcwd(char *out, size_t size) EXPORT("getcwd");
@@ -794,6 +831,7 @@ int dsh_root_install(const char *root, const char *bundle, const char *container
 }
 
 int dsh_root_real(const char *path, char *out, size_t size) {
+  if (!path || !out) { errno = EINVAL; return -1; }
   char buffer[PATH_MAX];
   const char *mapped = toReal(path, buffer);
   if (mapped == NULL) return -1;
@@ -806,6 +844,7 @@ int dsh_root_real(const char *path, char *out, size_t size) {
 }
 
 int dsh_root_virtual(const char *path, char *out, size_t size) {
+  if (!path || !out) { errno = EINVAL; return -1; }
   char result[PATH_MAX];
   if (strlen(path) >= sizeof result) {
     errno = ENAMETOOLONG;

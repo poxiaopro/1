@@ -1,8 +1,8 @@
-import fs from 'node:fs'
+import { withMiniapp } from './miniapps.mjs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Zip, ZipPassThrough } from 'fflate'
-import { atomic, check, directory, safe, key } from './fs.mjs'
+import { atomic, check, directory, safe, key, readChunks, readBytes } from './fs.mjs'
 import { html } from './html.mjs'
 import { walk } from './previews.mjs'
 
@@ -21,7 +21,7 @@ async function zip(root, put) {
     const file = new ZipPassThrough(relative + (directory ? '/' : ''))
     archive.add(file)
     if (!directory) {
-      for await (const chunk of fs.createReadStream(safe(root, relative), { flags: fs.constants.O_NOFOLLOW })) {
+      for await (const chunk of readChunks(safe(root, relative))) {
         file.push(chunk)
         await drain()
       }
@@ -36,6 +36,12 @@ async function zip(root, put) {
 export async function exportProject(ctx, previews) {
   check(ctx.method === 'POST', 405)
   const data = await ctx.json()
+  if (data.miniappId !== undefined)
+    return withMiniapp(previews.ws.home, data.miniappId, () => generate(ctx, previews, data))
+  return generate(ctx, previews, data)
+}
+
+async function generate(ctx, previews, data) {
   const { format, snapshotId, entry = 'index.html' } = data
   check(['zip','html'].includes(format))
   const projectId = data.projectId ?? data.workspaceId
@@ -43,7 +49,7 @@ export async function exportProject(ctx, previews) {
   if (data.miniappId !== undefined) {
     check(!snapshotId)
     const dir = safe(previews.ws.home, 'miniapps/' + key(data.miniappId))
-    const manifest = JSON.parse(fs.readFileSync(safe(dir, 'manifest.json'), 'utf8'))
+    const manifest = JSON.parse(await readBytes(safe(dir, 'manifest.json'), 1 << 20, ctx.signal))
     check(manifest.projectId === projectId, 403)
     root = safe(dir, key(manifest.version))
   }

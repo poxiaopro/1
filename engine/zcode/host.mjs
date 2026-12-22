@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import core from './zcode-core.cjs'
 import { check, safe } from '../api/fs.mjs'
@@ -46,16 +47,20 @@ export function mcpServers(root, servers = {}) {
   }))
 }
 
-// v4.2.0 pre-approves some Bash invocations (e.g. pwd) even in build
-// mode. Keep the native broker, risk assessment and explicit denials, but
-// require a fresh decision for each of the three advertised tool families.
+// Only known inspection tools may inherit automatic approval. Unknown tools,
+// including newly registered MCP tools, fail closed in plan mode.
+const inspection = new Set(['Read','Glob','Grep','TodoRead','AskUserQuestion'])
 function enforceMobilePolicy(app, mode) {
   if (mode === 'build') return
   const policy = app.runtime.permissionService
   const evaluate = policy.checkPermission.bind(policy)
   policy.checkPermission = (request, ...args) => {
     const result = evaluate(request, ...args)
-    if (result.decision === 'deny' || !['Write','Edit','Bash'].includes(request.toolName)) return result
+    if (result.decision === 'deny') return result
+    const capability = policy.resolveCapability(request, args[0])
+    if (inspection.has(request.toolName) && capability.readOnly && !capability.destructive &&
+        !request.serverName && !request.mcpServerName && !args[0]?.serverName &&
+        !capability.permissionName?.startsWith('mcp')) return result
     if (mode === 'plan') return policy.deny(request, result, 'pocketlab.plan', 'This session is read-only')
     return { ...policy.ask(request, result, 'pocketlab.guarded', 'Approve this tool call once'), approvalMode:'user-once' }
   }
@@ -73,7 +78,16 @@ export class PocketLabZCodeHost {
       ZCODE_MODEL_TELEMETRY_ENABLED: 'false', ...new IosCredentialAdapter(credentialFile).environment() }
     const dbPath = path.join(data, 'sessions.sqlite')
     const store = await core.SqliteSessionStore.open({ dbPath })
-    return Object.assign(host, { pool, env, home, dbPath, store, modelAdapter, providerRegistry })
+    let modes
+    try {
+      modes = new DatabaseSync(dbPath)
+      modes.exec('CREATE TABLE IF NOT EXISTS pocketlab_modes (id TEXT PRIMARY KEY, mode TEXT NOT NULL)')
+    } catch (error) {
+      modes?.close()
+      await store.close()
+      throw error
+    }
+    return Object.assign(host, { modes, pool, env, home, dbPath, store, modelAdapter, providerRegistry })
   }
   validateMcpName(name) { validateMcpName(name) }
   list(directory) { return core.listZCodeSessions({ directory, sessionStore: this.store }) }
@@ -97,11 +111,16 @@ export class PocketLabZCodeHost {
   }
   async openSession(directory, { sessionId, profile, servers, title, mode } = {}) {
     const previous = this.sessions.get(sessionId)
-    if (mode === undefined) mode = previous?.mode ?? 'build'
+    if (mode === undefined) {
+      const savedMode = sessionId && this.modes.prepare('SELECT mode FROM pocketlab_modes WHERE id=?').get(sessionId)?.mode
+      mode = savedMode === 'plan' ? 'plan' : 'guarded'
+    }
     check(['plan','guarded','build'].includes(mode))
     profile ??= previous?.profile ?? {}
     servers ??= previous?.servers
-    const mcp = mcpServers(directory, servers)
+    const configuredServers = mcpServers(directory, servers)
+    // Do not pass executable server definitions to the runtime, even during resume.
+    const mcp = mode === 'plan' ? {} : configuredServers
     const saved = sessionId && await this.store.getSession(sessionId)
     if (sessionId) {
       check(saved && saved.directory === directory && !saved.time?.deleted, 404)
@@ -147,6 +166,7 @@ export class PocketLabZCodeHost {
       else await app.runtime.ensureSessionPersistedForExternalActivity(title || 'PocketLab')
       if (sessionId || runtimeMode === 'plan') await app.setMode(runtimeMode)
       enforceMobilePolicy(app, mode)
+      this.modes.prepare('INSERT OR REPLACE INTO pocketlab_modes VALUES (?,?)').run(app.sessionId, mode)
       this.sessions.set(app.sessionId, state)
       return app.sessionId
     } catch (e) { await app.close(); throw e }
@@ -198,6 +218,7 @@ export class PocketLabZCodeHost {
     if (this.sessions.has(id)) await this.release(id)
     check(await this.store.getSession(id), 404)
     await this.store.softDeleteSession(id)
+    this.modes.prepare('DELETE FROM pocketlab_modes WHERE id=?').run(id)
     return { ok: true }
   }
   async close() {
@@ -205,6 +226,6 @@ export class PocketLabZCodeHost {
     try {
       await this.opening
       await Promise.allSettled([...this.sessions.keys()].map(id => this.release(id)))
-    } finally { await this.store.close() }
+    } finally { this.modes.close(); await this.store.close() }
   }
 }

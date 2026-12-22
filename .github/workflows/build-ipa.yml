@@ -99,6 +99,7 @@ jobs:
         run: |
           (cd engine && npm ci --ignore-scripts --no-audit --no-fund)
           node --test engine/test/*.test.mjs
+          node scripts/sync-webui.mjs
           npm test
           (cd Device && node test-shell.mjs)
           cat App/Workspace.swift Tests/Storage.swift > "$RUNNER_TEMP/verify.swift"
@@ -111,7 +112,6 @@ jobs:
           cp -R engine/test "$staged/test"
           cp native/git/origin.h "$staged/test/"
           (cd "$staged" && node --max-old-space-size=256 --max-semi-space-size=4 --test test/p2a-engine.test.mjs)
-          node scripts/sync-webui.mjs
       - name: Forbidden surface scan
         run: node --test --test-name-pattern='Forbidden surface' Tests/pocketlab-1.0-p1.test.cjs
       - name: Generate Xcode project

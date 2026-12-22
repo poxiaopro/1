@@ -322,8 +322,14 @@ static int on_progress(const git_indexer_progress *stats, void *payload) {
   return is_cancelled(payload) ? GIT_EUSER : 0;
 }
 
+static int sideband_progress(const char *text, int length, void *payload) {
+  (void)text; (void)length;
+  return is_cancelled(payload) ? GIT_EUSER : 0;
+}
+
 void remote_callbacks(job *j, git_remote_callbacks *cb) {
   cb->credentials = on_credentials;
+  cb->sideband_progress = sideband_progress;
   cb->transfer_progress = on_progress;
   cb->payload = j;
 }
@@ -369,7 +375,7 @@ void j_head(sb *b, git_repository *repo) {
     git_buf name = GIT_BUF_INIT;
     if (git_reference_is_branch(resolved) && git_branch_upstream_name(&name, repo, git_reference_name(resolved)) == 0) {
       j_str(b, "upstream", strncmp(name.ptr, "refs/remotes/", 13) == 0 ? name.ptr + 13 : name.ptr);
-      if (git_reference_lookup(&upstream, repo, name.ptr) == 0) {
+      if (oid && git_reference_lookup(&upstream, repo, name.ptr) == 0 && git_reference_target(upstream)) {
         size_t ahead = 0, behind = 0;
         git_graph_ahead_behind(&ahead, &behind, repo, oid, git_reference_target(upstream));
         j_int(b, "ahead", (int64_t)ahead);
@@ -546,6 +552,7 @@ static napi_value run(napi_env env, napi_callback_info info) {
   task *t = calloc(1, sizeof *t);
   if (!t) return exception(env, "out of memory");
   job *j = &t->j;
+  j->out.limit = OUTPUT_LIMIT;
   j->op = string_value(env, argv[0], &budget);
   if (!j->op || !*j->op) goto invalid;
   j->argv = calloc(count ? count : 1, sizeof(char *));

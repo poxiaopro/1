@@ -5,6 +5,31 @@
 #include <string.h>
 #include <strings.h>
 
+// Tree deltas often report size zero until libgit2 loads the blob.
+// Consult the ODB header before similarity detection or patch generation.
+int diff_within_limit(git_repository *repo, git_diff *diff, int workdir_side) {
+  git_odb *odb = NULL;
+  if (git_repository_odb(&odb, repo) < 0) return 0;
+  int ok = 1;
+  for (size_t i = 0; ok && i < git_diff_num_deltas(diff); i++) {
+    const git_diff_delta *d = git_diff_get_delta(diff, i);
+    const git_diff_file *files[] = {&d->old_file, &d->new_file};
+    for (int k = 0; k < 2; k++) {
+      const git_diff_file *f = files[k];
+      if (f->size > OUTPUT_LIMIT) { ok = 0; break; }
+      if (f->mode == GIT_FILEMODE_COMMIT || git_oid_is_zero(&f->id)) continue;
+      size_t size;
+      git_object_t type;
+      int rc = git_odb_read_header(&size, &type, odb, &f->id);
+      // A worktree hash can be known without the corresponding blob being stored.
+      if (rc == GIT_ENOTFOUND && k == workdir_side) continue;
+      if (rc < 0 || size > OUTPUT_LIMIT) { ok = 0; break; }
+    }
+  }
+  git_odb_free(odb);
+  return ok;
+}
+
 static int diff_progress(const git_diff *diff, const char *old_path, const char *new_path, void *payload) {
   (void)diff; (void)old_path; (void)new_path;
   return is_cancelled(payload) ? GIT_EUSER : 0;
@@ -128,6 +153,7 @@ static int op_log(job *j) {
   for (size_t i = 0; i < revs.count; i++)
     if ((rc = push_rev(j, repo, walk, revs.strings[i])) < 0) goto done;
   git_diff_options dopts = GIT_DIFF_OPTIONS_INIT;
+  dopts.max_size = OUTPUT_LIMIT;
   dopts.progress_cb = diff_progress;
   dopts.payload = j;
   dopts.pathspec = paths;
@@ -267,6 +293,13 @@ static int op_diff(job *j) {
     if (from && *from && (rc = tree_of(j, repo, from, &a)) < 0) goto done;
     if ((rc = tree_of(j, repo, to, &b_tree)) < 0) goto done;
     TRY(git_diff_tree_to_tree(&diff, repo, a, b_tree, &opts));
+  }
+  int workdir_side = -1;
+  if (!mode || !strcmp(mode, "workdir") || !strcmp(mode, "tree-workdir"))
+    workdir_side = (opts.flags & GIT_DIFF_REVERSE) ? 0 : 1;
+  if (!diff_within_limit(repo, diff, workdir_side)) {
+    rc = fail(j, "limit", "diff input exceeds 8 MiB or is unavailable");
+    goto done;
   }
   if (arg_flag(j, "renames")) {
     git_diff_find_options find = GIT_DIFF_FIND_OPTIONS_INIT;

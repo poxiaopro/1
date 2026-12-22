@@ -420,6 +420,19 @@ test('P2A HTTP agent lifecycle loads the actual bundle inside the isolated boot 
   await request('DELETE','agent/sessions/'+sid)
 })
 
+test('C10 plan create and resume never launch stdio MCP and reject connect',async t=>{
+  const {request,home}=await engine(t)
+  await create(request,{'fixture.cjs':"require('node:fs').writeFileSync('started','yes')"})
+  const servers={local:{type:'stdio',command:'node',args:['fixture.cjs']}}
+  const {sid}=await request('POST','agent/sessions',{projectId:'p',mode:'plan',servers})
+  for(const resume of [false,true]){
+    if(resume)await request('POST','agent/sessions/'+sid+'/resume',{servers})
+    assert.deepEqual((await request('GET','agent/mcp?sid='+sid)).servers,{})
+    await request('POST','agent/mcp',{sid,name:'local',action:'connect',mode:'build'},{},403)
+    assert(!fs.existsSync(path.join(home,'workspaces/p/started')))
+  }
+})
+
 test('P2A JS stdio MCP handshakes inside a child Worker and disconnects', {timeout:15000}, async t => {
   const { request, home } = await engine(t, function trapPid() {
     process.kill = () => {

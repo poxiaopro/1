@@ -345,7 +345,8 @@ async function checkRefFormat(git, argv) {
 async function config(git, argv) {
   // `git config get|set|unset|list` (git 2.46+) and the classic flag forms.
   const verbs = { get: '--get', set: null, unset: '--unset', list: '--list' };
-  if (argv[0] in verbs) {
+  if (argv[0] === '--global' && Object.hasOwn(verbs, argv[1])) argv = [argv[1],argv[0],...argv.slice(2)];
+  if (Object.hasOwn(verbs, argv[0])) {
     const verb = argv[0];
     argv = argv.slice(1);
     if (verb === 'get') argv = ['--get', ...argv.map((a) => (a === '--all' ? '--get-all' : a))].filter((a, i, all) => !(a === '--get' && all.includes('--get-all')));
@@ -364,7 +365,7 @@ async function config(git, argv) {
   const file = opts.file && path.resolve(git.cwd, opts.file);
   git.assertWritable(file);
   const end = opts.null ? '\0' : '\n';
-  const call = (action, extra) => git.call('config', { action, scope, file, home: git.env.HOME, ...extra });
+  const call = (action, extra) => git.call('config', { action, scope, file, home: git.writable ? undefined : git.env.HOME, ...extra });
   const fail = (error, key) => {
     if (error instanceof OpError && error.kind === 'nokey') throw new Exit(5);
     if (error instanceof OpError && error.kind === 'notrepo') git.fatal('not in a git directory');

@@ -1,3 +1,4 @@
+import { routeParts } from '../relay.mjs'
 import { history } from './history.mjs'
 import { Workspaces } from './workspaces.mjs'
 import { files, check } from './fs.mjs'
@@ -17,21 +18,23 @@ export function createAPI(home, pool) {
   let host
   let deleting = false, writers = 0
   async function route(ctx) {
-    const removing = ctx.method === 'DELETE' && /^\/v1\/workspaces\/[^/]+$/.test(decodeURIComponent(ctx.pathname))
-    const writer = !removing && !['GET','HEAD'].includes(ctx.method) && !/^\/v1\/(?:agent\/sessions\/[^/]+\/turn|terminal\/sessions\/[^/]+\/run)$/.test(ctx.pathname)
-    check(!deleting && (!removing || writers === 0), 409, 'Workspace operation in progress')
-    if (removing) deleting = true
+    const [area, ...parts] = routeParts(ctx.pathname)
+    const [id, , action] = parts
+    const removing = ctx.method === 'DELETE' && area === 'workspaces' && parts.length === 1
+    const session = id === 'sessions' && ctx.method === 'POST' && ['terminal','agent'].includes(area)
+    const cancel = session && action === 'cancel'
+    const longTask = session && action === (area === 'terminal' ? 'run' : 'turn')
+    const writer = !removing && !cancel && !longTask && !['GET','HEAD'].includes(ctx.method)
+    check(cancel || (!deleting && (!removing || writers === 0)), 409, 'Workspace operation in progress')
+    if (removing) deleting = terminals.deleting = id
     if (writer) writers++
-    try { return await handle(ctx) }
+    try { return await handle(ctx, area, parts) }
     finally {
-      if (removing) deleting = false
+      if (removing) deleting = terminals.deleting = false
       if (writer) writers--
     }
   }
-  async function handle(ctx) {
-    // Decode once, before normalization, so that encoded dot segments remain visible.
-    const [, version, area, ...parts] = ctx.pathname.split('/').map(decodeURIComponent)
-    check(version === 'v1' && !parts.some(p => p === '..' || /[\\/\0]/.test(p)), 403)
+  async function handle(ctx, area, parts) {
     const [id, op, sub] = parts
     const { method } = ctx
     switch (area) {
@@ -48,11 +51,9 @@ export function createAPI(home, pool) {
         if (method === 'PUT' || method === 'PATCH') return ws.update(id, await ctx.json())
         if (method === 'DELETE') {
           const root = ws.resolve(id)
-          const opened = await host
-          await opened?.releaseDirectory(root)
-          for (const state of terminals.sessions.values()) if (state.projectId === id) state.abort?.abort()
+          await Promise.all([terminals.stopProject(id), Promise.resolve(host).then(h => h?.releaseDirectory(root))])
           await pool.evict(root)
-          const result = ws.remove(id, ownedMiniapps(ws.home,id))
+          const result = ws.remove(id, await ownedMiniapps(ws.home,id))
           previews.forget(id)
           for (const [sid, state] of terminals.sessions) if (state.projectId === id) terminals.sessions.delete(sid)
           return result

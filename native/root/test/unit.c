@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <removefile.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,9 +67,10 @@ static void *process(void *unused) {
 }
 
 int main(int argc, char **argv) {
-  assert(argc == 2);
+  char temporaryRoot[] = "/private/tmp/plb-unit-XXXXXX";
+  assert(argc == 2 || (argc == 1 && mkdtemp(temporaryRoot)));
   char scratch[PATH_MAX], root[PATH_MAX], bundle[PATH_MAX], probe[PATH_MAX];
-  assert(realpath(argv[1], scratch) != NULL);
+  assert(realpath(argc == 2 ? argv[1] : temporaryRoot, scratch) != NULL);
   snprintf(root, sizeof root, "%s/container/root", scratch);
   snprintf(bundle, sizeof bundle, "%s/App.app", scratch);
   snprintf(probe, sizeof probe, "%s/container", scratch);
@@ -76,6 +78,8 @@ int main(int argc, char **argv) {
   snprintf(mk, sizeof mk, "%s/container", scratch); mkdir(mk, 0755); mkdir(root, 0755); mkdir(bundle, 0755);
   snprintf(mk, sizeof mk, "%s/data.txt", bundle); write_file(mk, "bundled");
 
+  CHECK(dsh_root_real(NULL, scratch, sizeof scratch) == -1 && errno == EINVAL);
+  CHECK(dsh_root_virtual(NULL, scratch, sizeof scratch) == -1 && errno == EINVAL);
   // Before install nothing is mapped.
   char out[PATH_MAX];
   CHECK(dsh_root_real("/home/dsh/x", out, sizeof out) == 0); SAME(out, "/home/dsh/x");
@@ -192,6 +196,13 @@ int main(int argc, char **argv) {
   CHECK(here >= 0);
   CHECK(openat(here, "../../../../PocketLab-projects.json", O_RDONLY) == -1 && errno == EACCES);
   CHECK(symlinkat("../../../../outside", here, "escape") == -1 && errno == EACCES);
+  CHECK(mkdirat(here, "sub", 0700) == 0);
+  write_file("sub/a", "data");
+  CHECK(renameat(here, "sub/a", here, "sub/b") == 0);
+  CHECK(unlinkat(here, "sub/b", 0) == 0);
+  CHECK(unlinkat(here, "sub", AT_REMOVEDIR) == 0);
+  CHECK(unlinkat(here, "/outer/PocketLab-projects.json", 0) == -1 && errno == EACCES);
+  CHECK(renameat(here, "f", here, "/outer/replaced") == -1 && errno == EACCES);
   close(here);
   CHECK(read(guard, out, 9) == 8 && !memcmp(out, "sentinel", 8));
   close(guard);
@@ -268,6 +279,7 @@ int main(int argc, char **argv) {
   pthread_join(thread, NULL);
   CHECK(getcwd(after_, sizeof after_) != NULL); SAME(after_, before);
 
+  if (argc == 1) CHECK(removefile(scratch, NULL, REMOVEFILE_RECURSIVE) == 0);
   printf(failures ? "%d failed\n" : "ok\n", failures);
   return failures != 0;
 }

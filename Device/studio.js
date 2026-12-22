@@ -861,6 +861,9 @@ function coreTrace(feed,taskId){
 async function runCore(prompt,{profileId},confirmedHTTP){
  if(task||commandTask)return
  task=new AbortController()
+ const turnController=new AbortController()
+ const endTurn=()=>turnController.abort()
+ task.signal.addEventListener('abort',endTurn,{once:true})
  lock(true)
  const bubble=element('div','','msg assistant'),feed=el('feed')
  el('working').textContent='正在保存回合前快照…'
@@ -876,7 +879,7 @@ async function runCore(prompt,{profileId},confirmedHTTP){
   await nativeCheckpoint('ZCode · '+prompt.slice(0,32))
   el('working').textContent='ZCode 正在处理任务…'
   const skill=db.skills.find(s=>s.id===proj.skill)?.body
-  const response=await ios.agent({project:proj,profileId,confirmedHTTP,prompt:skill?skill+'\n\n'+prompt:prompt,signal:task.signal,
+  const response=await ios.agent({project:proj,profileId,confirmedHTTP,prompt:skill?skill+'\n\n'+prompt:prompt,signal:turnController.signal,onTurnEnd:endTurn,
    approve:approveTool,onText:delta=>{bubble.append(document.createTextNode(delta));followOutput()},
    onEvent:trace.event,onSession:sid=>{
     childStatus()
@@ -890,6 +893,8 @@ async function runCore(prompt,{profileId},confirmedHTTP){
   trace.finish()
   bubble.textContent=task.signal.aborted?'已停止，已执行的写入会保留。':text(error)
  }finally{
+  turnController.abort()
+  task.signal.removeEventListener('abort',endTurn)
   clearInterval(timer)
   queryChildren(currentSid()).catch(()=>{})
   task=null;lock(false);updateStatus();updateAgent();chatActions()
@@ -1365,17 +1370,21 @@ async function nativeGit(args,credentials){
  const project=proj
  const body=panel('Git · '+args[0]),output=element('pre','正在执行…')
  body.append(output)
- await flush()
  try{
+  await flush()
   const result=await ios.gitRun(project.id,args,'',credentials)
   output.textContent=[result.stdout,result.stderr].filter(Boolean).join('\n')||'退出码 '+result.exitCode
+ }catch(error){
+  output.textContent='Git 操作失败 · '+text(error)
  }finally{
-  if(['init','checkout','pull','clone'].includes(args[0])){
-   project.files=await ios.readFiles(project.id)
-   if(project===proj){updateStatus();if(active==='desk')dashboard();if(active==='files')openCode()}
-  }
+  try{
+   if(['init','checkout','pull','clone'].includes(args[0])){
+    project.files=await ios.readFiles(project.id)
+    if(project===proj){updateStatus();if(active==='desk')dashboard();if(active==='files')openCode()}
+   }
+  }catch(error){output.textContent+='\n文件刷新失败 · '+text(error)}
+  body.append(button('返回 Git',gitMenu))
  }
- body.append(button('返回 Git',gitMenu))
 }
 function remoteURL(value){
  const url=new URL(value)

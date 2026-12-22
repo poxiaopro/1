@@ -25,7 +25,10 @@ installSegmenter();
 installTextDecoder();
 
 /** This worker's heap, garbage included: the pool retires a worker that a script left large. */
-const heapMB = () => process.memoryUsage().heapUsed / 1048576;
+const heapMB = () => {
+  const { heapUsed, external } = process.memoryUsage();
+  return (heapUsed + external) / 1048576;
+};
 
 let nextCall = 0;
 const calls = new Map();

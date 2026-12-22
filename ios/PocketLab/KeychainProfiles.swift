@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -110,11 +111,25 @@ actor KeychainProfiles {
         journal = directory.appending(path: "profiles-migration.json")
     }
 
+    private func protect(_ location: URL) throws {
+        var url = location
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                              ofItemAtPath: location.path)
+    }
+
     private func persist(_ value: ProfileIndex) throws {
         let saved = value.profiles.filter(\.keep)
         let active = saved.first { $0.profileId == value.currentProfileId } ?? saved.first
         let disk = ProfileIndex(profiles: saved, currentProfileId: active?.profileId)
-        try JSONEncoder().encode(disk).write(to: file, options: .atomic)
+        let temp = file.deletingLastPathComponent().appending(path: ".profiles-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try JSONEncoder().encode(disk).write(to: temp, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        try protect(temp)
+        // This is the commit point. No throwing work may follow it.
+        guard Darwin.rename(temp.path, file.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     func prepare() throws {
@@ -122,6 +137,7 @@ actor KeychainProfiles {
         let fm = FileManager.default
         try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: file.path) {
+            try protect(file)
             index = try JSONDecoder().decode(ProfileIndex.self, from: Data(contentsOf: file))
         }
         if let original = try vault.read(nil) {
@@ -147,7 +163,8 @@ actor KeychainProfiles {
             }
             // The journal contains only generated IDs. A crash before removing
             // the old item replays the same writes, even after metadata commit.
-            try JSONEncoder().encode(ids).write(to: journal, options: .atomic)
+            try JSONEncoder().encode(ids).write(to: journal, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try protect(journal)
             do {
                 for (id,secret) in entries {
                     try vault.put(secret, id: id)

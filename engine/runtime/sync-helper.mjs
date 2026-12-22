@@ -2,19 +2,31 @@
 // thread. That thread blocks in Atomics.wait while the command runs here
 // through the asynchronous emulation, then reads the result from its port.
 import os from 'node:os';
-import { parentPort } from 'node:worker_threads';
-import { spawn } from './child-process.mjs';
+import { parentPort, workerData } from 'node:worker_threads';
+// The blocked parent cannot dispatch its error/exit listeners until it wakes.
+const { flag } = workerData;
+function fail() {
+  Atomics.compareExchange(flag, 0, 0, -1);
+  Atomics.notify(flag, 0);
+}
+let completed = false;
+process.once('exit', () => {
+  Atomics.compareExchange(flag, 0, 0, completed ? 1 : -1);
+  Atomics.notify(flag, 0);
+});
+process.once('uncaughtExceptionMonitor', fail);
+const { spawn } = await import('./child-process.mjs').catch(error => { fail(); throw error; });
 
 /** The most Node's spawnSync takes from a child's pipe in one read (libuv's buffer for it). */
 const READ = 65536;
 
-parentPort.on('message', ({ request, port, flag }) => {
+parentPort.on('message', ({ request, port }) => {
   const finish = (result) => {
     port.postMessage(result);
     port.close();
     parentPort.close();
-    Atomics.store(flag, 0, 1);
-    Atomics.notify(flag, 0);
+    // A successful wake also authorizes the parent to reuse this slot.
+    completed = true;
   };
   const { file, args, options, input, timeout, killSignal, maxBuffer, name, kept } = request;
   const streams = ['stdout', 'stderr'];

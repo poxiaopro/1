@@ -75,6 +75,14 @@ int fail_git(job *j, int code, const char *kind);
 int fail(job *j, const char *kind, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 
 int open_repo(job *j, git_repository **out);
+typedef struct {
+  sb conflicts;
+  job *owner;
+  int cancelled;
+  int quiet;
+} checkout_notes;
+void checkout_options(git_checkout_options *opts, checkout_notes *notes, int force);
+int diff_within_limit(git_repository *repo, git_diff *diff, int workdir_side);
 void remote_callbacks(job *j, git_remote_callbacks *cb);
 int resolve_commit(job *j, git_repository *repo, const char *spec, git_commit **out);
 /** The identity for new commits: explicit arguments, then config. */

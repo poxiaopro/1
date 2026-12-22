@@ -41,6 +41,16 @@ export class Terminals {
     if (!this.sessions.has(sid)) return
     this.workspaces.db.prepare('INSERT OR REPLACE INTO terminals VALUES (?,?,?)').run(sid,projectId,state)
   }
+  async stopProject(id) {
+    await (this.ready ??= this.restore())
+    const pending = []
+    for (const session of this.sessions.values()) {
+      if (session.projectId !== id || !session.abort) continue
+      session.abort.abort()
+      pending.push(session.done)
+    }
+    await Promise.all(pending)
+  }
   async route(ctx, sid, op) {
     await (this.ready ??= this.restore())
     const { method, signal } = ctx
@@ -65,6 +75,7 @@ export class Terminals {
     if (!op && method === 'GET') return view(session)
     if (!op && method === 'DELETE') {
       session.abort?.abort()
+      await session.done
       this.sessions.delete(sid)
       this.workspaces.db.prepare('DELETE FROM terminals WHERE sid=?').run(sid)
       return { ok: true }
@@ -72,11 +83,13 @@ export class Terminals {
     check(method === 'POST', 405)
     if (op === 'cancel') { session.abort?.abort(); return { ok: true } }
     check(op === 'run', 404)
-    check(!session.abort, 409)
+    check(!session.abort && this.deleting !== session.projectId, 409)
     const command = data.command ?? data.cmd
     check(typeof command === 'string')
     const root = this.workspaces.resolve(session.projectId)
     const cwd = safe(root, path.relative(root, session.cwd), true)
+    let finish
+    session.done = new Promise(resolve => { finish = resolve })
     session.abort = new AbortController()
     const ports = session.ports = new Set()
     const stop = AbortSignal.any([signal, session.abort.signal])
@@ -109,6 +122,6 @@ export class Terminals {
       if (stdout) await ctx.event({ type: 'stdout', text: stdout })
       if (stderr) await ctx.event({ type: 'stderr', text: stderr })
       await ctx.event({ type: 'exit', ...result })
-    } finally { session.abort = null; session.ports = null }
+    } finally { session.abort = null; session.ports = null; finish() }
   }
 }

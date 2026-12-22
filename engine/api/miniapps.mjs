@@ -1,36 +1,57 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { atomic, check, directory, key, safe } from './fs.mjs'
+import { atomic, check, directory, key, safe, readBytes } from './fs.mjs'
 import { freeze } from './previews.mjs'
 
-export function ownedMiniapps(home, projectId) {
+const busy = new Set()
+export async function withMiniapp(home, id, operation) {
+  const lock = path.join(home, 'miniapps', key(id))
+  check(!busy.has(lock), 409, 'MiniApp operation in progress')
+  busy.add(lock)
+  try { return await operation() } finally { busy.delete(lock) }
+}
+
+async function manifest(base, id) {
+  const data = await readBytes(safe(base, key(id) + '/manifest.json'), 1 << 20)
+  const item = JSON.parse(data)
+  check(item && item.id === id && typeof item.projectId === 'string')
+  return item
+}
+
+async function inventory(base) {
+  const items = []
+  for (const id of fs.readdirSync(base)) {
+    try { items.push(await manifest(base, id)) }
+    catch { /* Ignore unrelated or damaged publications. */ }
+  }
+  return items
+}
+
+export async function ownedMiniapps(home, projectId) {
   const base = directory(home, 'miniapps')
-  return fs.readdirSync(base).filter(n => !n.startsWith('.')).filter(n => {
-    const file = safe(base, key(n) + '/manifest.json')
-    return fs.existsSync(file) && JSON.parse(fs.readFileSync(file,'utf8')).projectId === projectId
-  }).map(n => safe(base, n))
+  return (await inventory(base)).filter(item => item.projectId === projectId).map(item => safe(base, item.id))
 }
 
 export async function miniapps(ctx, previews, id, op) {
   const base = directory(previews.ws.home, 'miniapps')
-  const manifest = id => JSON.parse(fs.readFileSync(safe(base, key(id) + '/manifest.json'), 'utf8'))
-  if (ctx.method === 'GET') {
-    if (id) return manifest(id)
-    return { miniapps: fs.readdirSync(base).filter(n => !n.startsWith('.') &&
-      fs.existsSync(safe(base, key(n) + '/manifest.json'))).map(manifest) }
-  }
-  if (id && ctx.method === 'DELETE') {
+  check(!op || (ctx.method === 'POST' && op === 'publish'), 404)
+  if (ctx.method === 'GET') return id ? manifest(base, id) : { miniapps: await inventory(base) }
+  const data = ctx.method === 'POST' ? await ctx.json() : {}
+  const target = key(id ?? data.id ?? randomUUID())
+  return withMiniapp(previews.ws.home, target, () => mutate(ctx, previews, base, target, !!id, data))
+}
+
+async function mutate(ctx, previews, base, id, existing, data) {
+  if (existing && ctx.method === 'DELETE') {
     const root = safe(base, key(id))
     for (const entry of walkDirectories(root)) fs.chmodSync(entry, 0o700)
     fs.rmSync(root, { recursive: true })
     return { ok: true }
   }
-  check(ctx.method === 'POST' && (!op || op === 'publish'), 405)
-  const data = await ctx.json()
-  const old = id ? manifest(id) : {}
+  check(ctx.method === 'POST', 405)
+  const old = existing ? await manifest(base, id) : {}
   const projectId = data.projectId ?? old.projectId
-  id = key(id ?? data.id ?? randomUUID())
   check(!old.projectId || old.projectId === projectId, 409)
   if (!old.projectId) check(!fs.existsSync(safe(base,id)), 409)
   const root = previews.root(projectId, data.snapshotId)

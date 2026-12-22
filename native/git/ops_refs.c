@@ -34,8 +34,9 @@ static int op_branches(job *j) {
       j_str(b, "symbolic", git_reference_symbolic_target(ref));
     } else {
       git_commit *c = NULL;
-      j_oid(b, "oid", git_reference_target(ref));
-      if (git_commit_lookup(&c, repo, git_reference_target(ref)) == 0) {
+      const git_oid *target = git_reference_target(ref);
+      j_oid(b, "oid", target);
+      if (target && git_commit_lookup(&c, repo, target) == 0) {
         j_str(b, "subject", git_commit_summary(c));
         git_buf abbrev = GIT_BUF_INIT;
         git_object_short_id(&abbrev, (git_object *)c);
@@ -48,7 +49,7 @@ static int op_branches(job *j) {
     if (type == GIT_BRANCH_LOCAL && git_branch_upstream_name(&up, repo, git_reference_name(ref)) == 0) {
       git_reference *upstream = NULL;
       j_str(b, "upstream", strncmp(up.ptr, "refs/remotes/", 13) == 0 ? up.ptr + 13 : up.ptr);
-      if (git_reference_lookup(&upstream, repo, up.ptr) == 0) {
+      if (git_reference_lookup(&upstream, repo, up.ptr) == 0 && git_reference_target(ref) && git_reference_target(upstream)) {
         size_t ahead = 0, behind = 0;
         git_graph_ahead_behind(&ahead, &behind, repo, git_reference_target(ref), git_reference_target(upstream));
         j_int(b, "ahead", (int64_t)ahead);
@@ -136,6 +137,7 @@ static int op_branch_delete(job *j) {
     goto done;
   }
   const git_oid *tip = git_reference_target(branch);
+  if (!tip) { rc = fail(j, "badref", "%s", name); goto done; }
   if (!remote && !arg_flag(j, "force")) {
     // Merged means reachable from its upstream, or from HEAD without one.
     git_buf up = GIT_BUF_INIT;
@@ -219,13 +221,6 @@ done:
   return rc;
 }
 
-typedef struct {
-  sb conflicts;
-  job *owner;
-  int cancelled;
-  int quiet;
-} checkout_notes;
-
 static int on_checkout_notify(git_checkout_notify_t why, const char *path, const git_diff_file *baseline,
                               const git_diff_file *target, const git_diff_file *workdir, void *payload) {
   (void)why;
@@ -235,7 +230,7 @@ static int on_checkout_notify(git_checkout_notify_t why, const char *path, const
   checkout_notes *n = payload;
   if (n->cancelled || is_cancelled(n->owner)) return GIT_EUSER;
   if (!n->quiet && (why & GIT_CHECKOUT_NOTIFY_CONFLICT)) j_str(&n->conflicts, NULL, path);
-  return 0;
+  return n->conflicts.failed ? GIT_EUSER : 0;
 }
 
 // Progress is void in libgit2. Notify is the interruptible callback.
@@ -245,7 +240,8 @@ static void checkout_progress(const char *path, size_t done, size_t total, void 
   if (is_cancelled(notes->owner)) notes->cancelled = 1;
 }
 
-static void checkout_options(git_checkout_options *opts, checkout_notes *notes, int force) {
+void checkout_options(git_checkout_options *opts, checkout_notes *notes, int force) {
+  notes->conflicts.limit = OUTPUT_LIMIT;
   opts->checkout_strategy = force ? GIT_CHECKOUT_FORCE : GIT_CHECKOUT_SAFE;
   opts->progress_cb = checkout_progress;
   opts->progress_payload = notes;
@@ -256,8 +252,12 @@ static void checkout_options(git_checkout_options *opts, checkout_notes *notes, 
 
 static int checkout_failed(job *j, int code, checkout_notes *notes) {
   if (is_cancelled(j)) return fail(j, "cancelled", "operation cancelled");
+  if (notes->conflicts.failed) return fail(j, "limit", "conflicts exceed 8 MiB");
   if (code == GIT_ECONFLICT || notes->conflicts.n) {
-    if (notes->conflicts.n && notes->conflicts.p[notes->conflicts.n - 1] == ',') notes->conflicts.n--;
+    if (notes->conflicts.n && notes->conflicts.p[notes->conflicts.n - 1] == ',') {
+      notes->conflicts.n--;
+      notes->conflicts.p[notes->conflicts.n] = '\0';
+    }
     return fail(j, "overwrite", "[%s]", notes->conflicts.p ? notes->conflicts.p : "");
   }
   return fail_git(j, code, "git");
@@ -642,8 +642,9 @@ static int op_merge(job *j) {
   }
   if (!(git_repository_state(repo) == GIT_REPOSITORY_STATE_MERGE)) {
     git_diff_options dopts = GIT_DIFF_OPTIONS_INIT;
-    if (git_diff_tree_to_tree(&diff, repo, old_tree, new_tree, &dopts) == 0) {
-      sb stats = {0};
+    dopts.max_size = OUTPUT_LIMIT;
+    if (git_diff_tree_to_tree(&diff, repo, old_tree, new_tree, &dopts) == 0 && diff_within_limit(repo, diff, -1)) {
+      sb stats = {.limit = OUTPUT_LIMIT};
       git_diff_find_similar(diff, NULL);
       if (git_diff_num_deltas(diff))
         diff_stats_text(diff, GIT_DIFF_STATS_FULL | GIT_DIFF_STATS_INCLUDE_SUMMARY, &stats);
@@ -700,7 +701,8 @@ static int op_tag(job *j) {
     }
     git_object *obj = NULL;
     git_buf abbrev = GIT_BUF_INIT;
-    if (git_object_lookup(&obj, repo, git_reference_target(ref), GIT_OBJECT_ANY) == 0) git_object_short_id(&abbrev, obj);
+    const git_oid *oid = git_reference_target(ref);
+    if (oid && git_object_lookup(&obj, repo, oid, GIT_OBJECT_ANY) == 0) git_object_short_id(&abbrev, obj);
     j_open(&j->out, NULL, '{');
     j_str(&j->out, "short", abbrev.ptr);
     j_close(&j->out, '}');
@@ -892,6 +894,7 @@ static int op_config(job *j) {
     else TRY(git_config_open_default(&all));
     if (scope && strcmp(scope, "global") == 0) {
       if (git_config_open_level(&cfg, all, GIT_CONFIG_LEVEL_GLOBAL) < 0) {
+        if (!writing) { sb_puts(&j->out, "[]"); goto done; }
         // No ~/.gitconfig yet: create it where git would.
         const char *home = arg(j, "home");
         sb path = {0};
@@ -1182,7 +1185,9 @@ static int op_worktree(job *j) {
       const char *wpath = git_worktree_path(wt);
       size_t n = strlen(path);
       while (n > 1 && path[n - 1] == '/') n--;
-      if (!(path[0] && (strcmp(names.strings[i], path) == 0 || (strncmp(wpath, path, n) == 0 && (!wpath[n] || wpath[n] == '/'))))) {
+      size_t wn = wpath ? strlen(wpath) : 0;
+      while (wn > 1 && wpath[wn - 1] == '/') wn--;
+      if (!n || wn != n || memcmp(wpath, path, n) != 0) {
         git_worktree_free(wt);
         wt = NULL;
       }
@@ -1191,11 +1196,13 @@ static int op_worktree(job *j) {
       rc = fail(j, "notworktree", "'%s' is not a working tree", path);
       goto done;
     }
-    if (!arg_flag(j, "force") && git_repository_open_from_worktree(&wt_repo, wt) == 0) {
+    if (!arg_flag(j, "force")) {
       git_status_list *list = NULL;
       git_status_options sopts = GIT_STATUS_OPTIONS_INIT;
       sopts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED;
-      size_t dirty = git_status_list_new(&list, wt_repo, &sopts) == 0 ? git_status_list_entrycount(list) : 0;
+      size_t dirty = 1;
+      if (git_repository_open_from_worktree(&wt_repo, wt) == 0 && git_status_list_new(&list, wt_repo, &sopts) == 0)
+        dirty = git_status_list_entrycount(list);
       git_status_list_free(list);
       if (dirty) {
         rc = fail(j, "dirty", "'%s' contains modified or untracked files, use --force to delete it", path);

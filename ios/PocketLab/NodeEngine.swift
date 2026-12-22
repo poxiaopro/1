@@ -52,7 +52,6 @@ final class NodeEngine: ObservableObject {
         do {
             try EnginePaths.install()
             try EngineCredential.install()
-            try AgentModelPipe.shared.install()
         } catch {
             status = "无法准备本地工作区"
             return
@@ -67,6 +66,9 @@ final class NodeEngine: ObservableObject {
             status = "无法初始化引擎环境"
             return
         }
+        // Allocate the socket pair only after the other environment writes succeed.
+        do { try AgentModelPipe.shared.install() }
+        catch { status = "无法初始化模型通道"; return }
         let arguments = ["node", "--max-old-space-size=256", "--max-semi-space-size=4",
                          "--expose-internals", EnginePaths.script]
         let thread = Thread {

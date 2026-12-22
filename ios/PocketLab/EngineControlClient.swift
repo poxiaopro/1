@@ -294,6 +294,7 @@ final class EngineControlClient: Sendable {
         var devPort: Int?
     }
     func openPreview(_ options: PreviewOptions) async throws -> PreviewSession {
+        if let devPort = options.devPort, !(1...65535).contains(devPort) { throw LabError.invalid }
         let session = try await json("POST", previews, .encode(options)).decode(PreviewSession.self)
         guard UUID(uuidString: session.previewId) != nil, session.url == previews + "/" + session.previewId + "/",
               options.devPort == session.devPort, session.devPort != port else { throw LabError.invalid }

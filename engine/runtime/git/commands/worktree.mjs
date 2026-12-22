@@ -205,11 +205,13 @@ async function mv(git, argv) {
   const root = await git.workdir();
   const destination = args.at(-1);
   const destAbs = path.resolve(git.cwd, destination);
+  git.assertWritable(destAbs, ...args.slice(0, -1).map(source => path.resolve(git.cwd, source)));
   const intoDir = args.length > 2 || (fs.existsSync(destAbs) && fs.statSync(destAbs).isDirectory());
   await git.assertRepoWritable();
   for (const source of args.slice(0, -1)) {
     const from = path.relative(root, path.resolve(git.cwd, source));
     const to = path.relative(root, intoDir ? path.join(destAbs, path.basename(source)) : destAbs);
+    git.assertWritable(path.join(root, to));
     if (opts['dry-run'] || opts.verbose) git.print(`Renaming ${from} to ${to}\n`);
     if (opts['dry-run']) continue;
     try {

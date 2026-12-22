@@ -1,8 +1,8 @@
-import { sensitive } from './policy.mjs'
+import { privateName } from './policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { check, directory, safe, key, sendFile } from './fs.mjs'
+import { check, directory, safe, key, sendFile, readChunks } from './fs.mjs'
 
 export const types = {
   html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8',
@@ -13,11 +13,11 @@ export const types = {
 }
 export function* walk(root, name = '') {
   for (const child of fs.readdirSync(safe(root, name, true)).sort()) {
-    if (sensitive(child) || /^(?:\.git$|\.pending-)/i.test(child)) continue
+    if (privateName(child) || /^(?:node_modules$|\.git$|\.pending-)/i.test(child)) continue
     const relative = path.join(name, child)
     const st = fs.lstatSync(safe(root, relative))
     check(st.isDirectory() || st.isFile(), 403)
-    yield { relative, directory: st.isDirectory() }
+    yield { relative, directory: st.isDirectory(), mode:st.mode }
     if (st.isDirectory()) yield* walk(root, relative)
   }
 }
@@ -32,8 +32,10 @@ export async function freeze(root, parent, id, signal) {
       const to = safe(stage, entry.relative)
       if (entry.directory) { fs.mkdirSync(to); dirs.push(to) }
       else {
-        await fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL)
-        fs.chmodSync(to, 0o400)
+        const out = await fs.promises.open(to, 'wx', 0o400 | (entry.mode & 0o100))
+        try {
+          for await (const chunk of readChunks(from, signal)) await out.writeFile(chunk)
+        } finally { await out.close() }
       }
     }
     for (const dir of dirs.reverse()) fs.chmodSync(dir, 0o500)

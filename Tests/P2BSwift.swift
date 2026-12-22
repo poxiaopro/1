@@ -39,6 +39,19 @@ struct P2B {
         vault.corruptSecondRead = true
         do { try await subject.prepare(); fatalError("corrupt read accepted") } catch {}
         precondition(vault.items.isEmpty && vault.legacy != nil)
+        // Some macOS temporary volumes ignore backup exclusions. Probe the
+        // same directory independently before checking the persisted flag.
+        var probe = directory.appendingPathComponent("backup-probe")
+        try Data().write(to:probe)
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try probe.setResourceValues(flags)
+        let supportsExclusion = try URL(fileURLWithPath:probe.path)
+            .resourceValues(forKeys:[.isExcludedFromBackupKey]).isExcludedFromBackup == true
+        if !supportsExclusion { print("Host volume cannot report backup exclusions") }
+        let journalFlags = try directory.appendingPathComponent("profiles-migration.json")
+            .resourceValues(forKeys:[.isExcludedFromBackupKey])
+        if supportsExclusion { precondition(journalFlags.isExcludedFromBackup == true) }
         vault.corruptSecondRead = false
         vault.deletionFails = true
         do { try await subject.prepare(); fatalError("old item retained") } catch {}
@@ -47,6 +60,9 @@ struct P2B {
         let index = try await subject.loadProfile()
         let id = index.profiles[1].profileId
         precondition(index.currentProfileId == id && vault.items.count == 2 && vault.legacy == nil)
+        let profileFlags = try directory.appendingPathComponent("profiles.json")
+            .resourceValues(forKeys:[.isExcludedFromBackupKey])
+        if supportsExclusion { precondition(profileFlags.isExcludedFromBackup == true) }
         let saved = try String(contentsOf:directory.appendingPathComponent("profiles.json"),encoding:.utf8)
         let bridge = try JSONEncoder().encode(index)
         for s in [saved,String(decoding:bridge,as:UTF8.self)] {
@@ -419,6 +435,18 @@ func testPipe(_ base: URL) async throws {
     for _ in 0..<100 where pipe.handle != nil { try await Task.sleep(for:.milliseconds(10)) }
     precondition(pipe.handle == nil)
     peer = try pair()
+    // A large line must be discarded through its newline, including a valid
+    // JSON tail. The next fragmented requests must arrive in exact FIFO order.
+    let flood = Data(repeating:32,count:(8 << 20) + 1) + (try request(UUID().uuidString))
+    let writer = peer
+    try await Task.detached { try writer.write(contentsOf:flood) }.value
+    let ordered = (0..<40).map { _ in UUID().uuidString }
+    for id in ordered {
+        let bytes = try request(id)
+        try peer.write(contentsOf:bytes.prefix(11))
+        try peer.write(contentsOf:bytes.dropFirst(11))
+    }
+    for id in ordered { try await expect(id) }
     try peer.write(contentsOf:request(denied))
     try await expect(denied)
     try peer.close()

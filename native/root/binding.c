@@ -21,7 +21,19 @@ static napi_value convert(napi_env env, napi_callback_info info, int (*map)(cons
   char path[PATH_MAX], mapped[PATH_MAX];
   size_t length;
   if (napi_get_cb_info(env, info, &count, &argument, NULL, NULL) != napi_ok || count != 1) return NULL;
-  if (napi_get_value_string_utf8(env, argument, path, sizeof path, &length) != napi_ok) return NULL;
+  if (napi_get_value_string_utf8(env, argument, NULL, 0, &length) != napi_ok) {
+    napi_throw_type_error(env, "EINVAL", "Expected a path string");
+    return NULL;
+  }
+  if (length >= sizeof path) {
+    napi_throw_range_error(env, "ENAMETOOLONG", strerror(ENAMETOOLONG));
+    return NULL;
+  }
+  if (napi_get_value_string_utf8(env, argument, path, sizeof path, &length) != napi_ok ||
+      memchr(path, 0, length) != NULL) {
+    napi_throw_type_error(env, "EINVAL", "Invalid path");
+    return NULL;
+  }
   if (map(path, mapped, sizeof mapped) != 0) {
     napi_throw_error(env, errno == EACCES ? "EACCES" : NULL, strerror(errno));
     return NULL;

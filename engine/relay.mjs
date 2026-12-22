@@ -6,14 +6,33 @@ export const RESPONSE_LIMIT = 8 << 20
 let inflight = 0
 const allowed = new Set(['content-type','content-length','content-range','accept-ranges'])
 
+// Decode exactly once for each decision. Pass the original path across the relay.
+export function routeParts(pathname, allowOther = false) {
+  const parts = pathname.replace(/\/+$/, '').split('/').map(decodeURIComponent)
+  if (allowOther && parts[1] !== 'v1') return []
+  if (parts.shift() !== '' || parts.shift() !== 'v1' ||
+      parts.some(p => !p || p === '.' || p === '..' || /[\\/\0]/.test(p)))
+    throw Object.assign(Error('Invalid path'), { status:403 })
+  const [area, id, op] = parts
+  const max = area === 'previews' ? Infinity : area === 'exports' ? 1 :
+    area === 'fs' ? 2 : area === 'miniapps' ? 3 :
+    area === 'agent' && id !== 'sessions' ? 2 : 4
+  if (parts.length > max || (area === 'workspaces' && op && !['fs','git','snapshots'].includes(op)))
+    throw Object.assign(Error('Unknown route'), { status:404 })
+  return parts
+}
+
 // One channel per authenticated request. Each side has one outstanding chunk.
 // The request, socket, authorization and control-file proof stay in main.
 export function relay(worker, active, req, res) {
   function reject(status) { req.resume(); res.writeHead(status).end() }
   if (active.size >= 32) return reject(503)
   const [pathname, search] = req.url.split(/\?(.*)/s)
+  let parts
+  try { parts = routeParts(pathname, true) } catch (e) { return reject(e.status ?? 400) }
   const jsonType = /^application\/json\b/i.test(req.headers['content-type'])
-  const raw = !jsonType && /^\/v1\/(?:workspaces\/[^/]+\/)?fs\/write$/.test(pathname)
+  const raw = !jsonType && (parts.length === 2 || (parts.length === 4 && parts[0] === 'workspaces')) &&
+    parts.at(-2) === 'fs' && parts.at(-1) === 'write'
   const limit = raw ? RAW_LIMIT : JSON_LIMIT
   if (Number(req.headers['content-length']) > limit) return reject(413)
   let bytes = 0, reserved = 0, streaming = false, sent = 0

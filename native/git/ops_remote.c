@@ -44,6 +44,7 @@ static int op_clone(job *j) {
   REQUIRE_ARG("path");
   git_repository *repo = NULL;
   int rc = 0;
+  checkout_notes notes = {.owner = j, .quiet = 1};
   git_clone_options opts = GIT_CLONE_OPTIONS_INIT;
   remote_callbacks(j, &opts.fetch_opts.callbacks);
   if (j->opt[O_PASSWORD]) opts.fetch_opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
@@ -52,9 +53,10 @@ static int op_clone(job *j) {
   opts.fetch_opts.depth = arg_int(j, "depth", 0);
   opts.bare = arg_flag(j, "bare");
   if (arg_flag(j, "noCheckout")) opts.checkout_opts.checkout_strategy = GIT_CHECKOUT_NONE;
+  else checkout_options(&opts.checkout_opts, &notes, 0);
   int code = git_clone(&repo, arg(j, "url"), arg(j, "path"), &opts);
   if (code < 0) {
-    rc = fail_git(j, code, "network");
+    rc = is_cancelled(j) ? fail(j, "cancelled", "operation cancelled") : fail_git(j, code, "network");
     goto done;
   }
   j_open(&j->out, NULL, '{');
@@ -132,6 +134,7 @@ static int on_negotiation(const git_push_update **updates, size_t len, void *pay
     j_oid(&c->negotiated, "old", git_oid_is_zero(&updates[i]->src) ? NULL : &updates[i]->src);
     j_oid(&c->negotiated, "new", git_oid_is_zero(&updates[i]->dst) ? NULL : &updates[i]->dst);
     j_close(&c->negotiated, '}');
+    if (c->negotiated.failed) return GIT_EUSER;
   }
   return 0;
 }
@@ -143,7 +146,13 @@ static int on_push_status(const char *refname, const char *status, void *payload
   j_str(&c->statuses, "ref", refname);
   j_str(&c->statuses, "error", status);
   j_close(&c->statuses, '}');
-  return 0;
+  return c->statuses.failed ? GIT_EUSER : 0;
+}
+
+static int push_sideband(const char *text, int length, void *payload) {
+  (void)text; (void)length;
+  push_ctx *c = payload;
+  return is_cancelled(c->j) ? GIT_EUSER : 0;
 }
 
 static int push_pack_progress(int stage, uint32_t current, uint32_t total, void *payload) {
@@ -170,7 +179,7 @@ static int push_credentials(git_credential **out, const char *url, const char *u
 static int op_push(job *j) {
   git_repository *repo = NULL;
   git_remote *remote = NULL;
-  push_ctx ctx = {j, {0}, {0}};
+  push_ctx ctx = {j, {.limit = OUTPUT_LIMIT}, {.limit = OUTPUT_LIMIT}};
   int rc = open_repo(j, &repo);
   if (rc < 0) return rc;
   const char *name = arg(j, "remote");
@@ -179,12 +188,17 @@ static int op_push(job *j) {
   git_push_options opts = GIT_PUSH_OPTIONS_INIT;
   if (j->opt[O_PASSWORD]) opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
   opts.callbacks.credentials = push_credentials;
+  opts.callbacks.sideband_progress = push_sideband;
   opts.callbacks.pack_progress = push_pack_progress;
   opts.callbacks.push_transfer_progress = push_transfer_progress;
   opts.callbacks.push_negotiation = on_negotiation;
   opts.callbacks.push_update_reference = on_push_status;
   opts.callbacks.payload = &ctx;
   int code = git_remote_push(remote, &refspecs, &opts);
+  if (ctx.negotiated.failed || ctx.statuses.failed) {
+    rc = fail(j, "limit", "push output exceeds 8 MiB");
+    goto done;
+  }
   if (code < 0) {
     rc = is_cancelled(j) ? fail(j, "cancelled", "operation cancelled") : fail_git(j, code, "network");
     goto done;

@@ -1,3 +1,4 @@
+import { rollbackRestore } from './history.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -34,6 +35,19 @@ export class Workspaces {
     this.db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, meta TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT NOT NULL)")
     this.db.exec('PRAGMA foreign_keys=ON')
     for (const name of fs.readdirSync(this.data)) {
+      if (name.startsWith('restore-')) {
+        const stage = path.join(this.data, name)
+        if (fs.lstatSync(stage).isDirectory()) {
+          const file = safe(stage, 'journal.json')
+          if (fs.existsSync(file)) {
+            const record = JSON.parse(fs.readFileSync(file, 'utf8'))
+            this.get(record.id)
+            rollbackRestore(stage, safe(this.root, record.id), record)
+          }
+        }
+        discard(stage)
+        continue
+      }
       if (!/^(?:staging|deleted)-/.test(name)) continue
       const dir = path.join(this.data,name)
       if (fs.lstatSync(dir).isDirectory()) {

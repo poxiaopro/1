@@ -12,7 +12,7 @@ import util from 'node:util';
 import { EventEmitter } from 'node:events';
 import { scoped } from '../api/policy.mjs';
 import { PRELOAD } from './real-paths.mjs';
-import { workspaceFor, limitedWorker } from './worker-budget.mjs';
+import { workspaceFor, limitedSyncHelper } from './worker-budget.mjs';
 import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { PassThrough, Writable } from 'node:stream';
 import { syncBuiltinESMExports } from 'node:module';
@@ -533,9 +533,9 @@ function fork(modulePath, args, options) {
 }
 
 // A helper has the requesting workspace's immutable boundary and a shared slot.
-function syncHelper(cwd) {
-  return limitedWorker(new URL('./sync-helper.mjs', import.meta.url), {
-    execArgv: [...PRELOAD], env: stringEnv(process.env), workerData: { writable: workspaceFor(cwd) },
+function syncHelper(cwd, flag) {
+  return limitedSyncHelper({
+    execArgv: [...PRELOAD], env: stringEnv(process.env), workerData: { writable: workspaceFor(cwd), flag },
   });
 }
 
@@ -570,10 +570,29 @@ function spawnSync(file, args, options) {
   };
   const flag = new Int32Array(new SharedArrayBuffer(4));
   const { port1, port2 } = new MessageChannel();
-  syncHelper(request.options.cwd).postMessage({ request, port: port2, flag }, [port2]);
-  Atomics.wait(flag, 0, 0);
-  const result = receiveMessageOnPort(port1).message;
-  port1.close();
+  let helper, result;
+  const fail = () => {
+    Atomics.compareExchange(flag, 0, 0, -1);
+    Atomics.notify(flag, 0);
+  };
+  try {
+    const slot = syncHelper(request.options.cwd, flag);
+    helper = slot.worker;
+    helper.once('error', fail);
+    helper.once('exit', fail);
+    helper.postMessage({ request, port: port2 }, [port2]);
+    const limit = timeout > 0 ? Math.min(timeout + 5000, 120000) : 30000;
+    const timedOut = Atomics.wait(flag, 0, 0, limit) === 'timed-out';
+    if (!timedOut && Atomics.load(flag, 0) === 1) {
+      slot.release();
+      result = receiveMessageOnPort(port1)?.message;
+    }
+    if (!result) throw Object.assign(Error('Sync helper failed'), { code:timedOut ? 'ETIMEDOUT' : 'EIO' });
+  } finally {
+    port1.close();
+    port2.close();
+    if (!result) void helper?.terminate();
+  }
   const decode = (buffer) => (encoding && encoding !== 'buffer' ? Buffer.from(buffer).toString(encoding) : Buffer.from(buffer));
   const stdout = decode(result.stdout);
   const stderr = decode(result.stderr);

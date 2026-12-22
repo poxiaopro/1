@@ -31,6 +31,22 @@ test('P2B parse all Swift and run Swift 6 vault, broker, MiniApp, SSE, watchdog 
  t.diagnostic(sources.length+' Swift files parsed')
 })
 
+test('C10 Swift navigation actors, model FIFO, FD setup and dev port bounds',()=>{
+ for(const name of ['RootWebView','PreviewWebViewController'])
+  assert.match(swift(name),/decisionHandler: @escaping @MainActor @Sendable \(WKNavigationActionPolicy\) -> Void/)
+ assert.match(swift('PreviewWebViewController'),/decisionHandler: @escaping @MainActor @Sendable \(WKNavigationResponsePolicy\) -> Void/)
+ assert.match(swift('AgentModelPipe'),/for await data in stream[\s\S]+data.count <= 8 << 20[\s\S]+JSON.parse\(data\)/)
+ assert.match(swift('NodeEngine'),/setenv\("POCKETLAB_ENGINE_TOKEN"[\s\S]+AgentModelPipe\.shared\.install\(\)/)
+ assert.match(swift('EngineControlClient'),/!\(1\.\.\.65535\)\.contains\(devPort\)/)
+ const profiles=swift('KeychainProfiles')
+ const persist=profiles.slice(profiles.indexOf('private func persist'),profiles.indexOf('func prepare()'))
+ assert.match(persist,/write\(to: temp,[\s\S]*try protect\(temp\)[\s\S]*Darwin\.rename\(temp\.path, file\.path\)/)
+ assert.doesNotMatch(persist,/protect\(file\)/)
+ assert.match(profiles,/values\.isExcludedFromBackup = true[\s\S]*url\.setResourceValues\(values\)/)
+ assert.match(profiles,/FileProtectionType\.completeUntilFirstUserAuthentication/)
+ for(const target of ['file','journal'])assert.ok(profiles.includes('try protect('+target+')'))
+})
+
 test('P2B main actor replies, one-shot erasure and bounded file preflight',()=>{
  for(const file of ['StudioBridge','EngineBridge','TerminalBridge','MiniApps/MiniAppSDK']){
   assert.match(swift(file),/replyHandler: @escaping @MainActor @Sendable \(Any\?, String\?\) -> Void/)

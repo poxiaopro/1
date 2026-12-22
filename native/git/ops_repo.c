@@ -379,7 +379,15 @@ static int move_parent(int root, const char *path, const char **leaf) {
       close(fd);
       return -1;
     }
-    if (!path[n]) { *leaf = path; return fd; }
+    if (!path[n]) {
+      struct stat st;
+      if (fstatat(fd, path, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && st.st_nlink != 1) {
+        close(fd);
+        return -1;
+      }
+      *leaf = path;
+      return fd;
+    }
     char part[NAME_MAX + 1];
     memcpy(part, path, n);
     part[n] = 0;
@@ -415,12 +423,12 @@ static int op_mv(job *j) {
     goto done;
   }
   struct stat st;
-  if (fstatat(a, src, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) {
+  if (fstatat(a, src, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
     rc = fail(j, "mv-failed", "%s", from);
     goto done;
   }
   if (fstatat(b, dst, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-    if (!arg_flag(j, "force") || !S_ISREG(st.st_mode)) {
+    if (!arg_flag(j, "force") || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
       rc = fail(j, "mv-exists", "%s", to);
       goto done;
     }
@@ -571,9 +579,10 @@ static int op_commit(job *j) {
   j_str(b, "subject", subject);
   j_head(b, repo);
   git_diff_options dopts = GIT_DIFF_OPTIONS_INIT;
-  if (git_diff_tree_to_tree(&diff, repo, parent_tree, tree, &dopts) == 0) {
+  dopts.max_size = OUTPUT_LIMIT;
+  if (git_diff_tree_to_tree(&diff, repo, parent_tree, tree, &dopts) == 0 && diff_within_limit(repo, diff, -1)) {
     git_diff_find_similar(diff, NULL);
-    sb stats = {0};
+    sb stats = {.limit = OUTPUT_LIMIT};
     diff_stats_text(diff, GIT_DIFF_STATS_SHORT | GIT_DIFF_STATS_INCLUDE_SUMMARY, &stats);
     j_str(b, "stats", stats.p ? stats.p : "");
     sb_free(&stats);
@@ -651,6 +660,49 @@ static int bounded_peel(git_object **out, git_repository *repo, git_odb *odb, co
 static int cat_id(git_oid *id, git_repository *repo, git_odb *odb, const char *spec) {
   const char *colon = strchr(spec, ':');
   if (!colon) {
+    const char *suffix = strpbrk(spec, "~^");
+    if (suffix) {
+      size_t len = (size_t)(suffix - spec);
+      if (!len || len >= PATH_MAX) return -1;
+      char name[PATH_MAX];
+      memcpy(name, spec, len);
+      name[len] = 0;
+      int rc = cat_id(id, repo, odb, name);
+      if (rc < 0) return rc;
+      while (*suffix) {
+        char op = *suffix++;
+        if (op != '~' && op != '^') return -1;
+        unsigned count = 1;
+        git_object_t target = GIT_OBJECT_COMMIT;
+        if (op == '^' && !strncmp(suffix, "{tree}", 6)) {
+          suffix += 6; target = GIT_OBJECT_TREE; count = 0;
+        } else if (op == '^' && !strncmp(suffix, "{commit}", 8)) {
+          suffix += 8; count = 0;
+        } else if (*suffix >= '0' && *suffix <= '9') {
+          count = 0;
+          do {
+            count = count * 10 + (unsigned)(*suffix++ - '0');
+            if (count > 100000) return -1;
+          } while (*suffix >= '0' && *suffix <= '9');
+        }
+        do {
+          rc = odb_within_limit(odb, id, NULL, NULL);
+          if (rc < 0) return rc;
+          git_object *object = NULL, *peeled = NULL;
+          if (git_object_lookup(&object, repo, id, GIT_OBJECT_ANY) < 0) return -1;
+          rc = bounded_peel(&peeled, repo, odb, object, target);
+          git_object_free(object);
+          if (rc < 0) return rc;
+          const git_oid *next = count ? git_commit_parent_id((git_commit *)peeled, op == '^' ? count - 1 : 0)
+                                      : git_object_id(peeled);
+          if (next) git_oid_cpy(id, next);
+          else rc = -1;
+          git_object_free(peeled);
+          if (rc < 0) return rc;
+        } while (op == '~' && count && --count);
+      }
+      return 0;
+    }
     size_t n = strlen(spec);
     git_oid prefix;
     if (n >= 4 && n <= GIT_OID_SHA1_HEXSIZE && !git_oid_fromstrn(&prefix, spec, n))
@@ -671,7 +723,16 @@ static int cat_id(git_oid *id, git_repository *repo, git_odb *odb, const char *s
     }
     return -1;
   }
-  if (colon == spec || !colon[1] || colon - spec >= PATH_MAX) return -1;
+  if (colon == spec) {
+    git_index *index = NULL;
+    if (git_repository_index(&index, repo) < 0) return -1;
+    const git_index_entry *entry = git_index_get_bypath(index, colon + 1, 0);
+    int found = entry != NULL;
+    if (found) git_oid_cpy(id, &entry->id);
+    git_index_free(index);
+    return found ? 0 : -1;
+  }
+  if (colon - spec >= PATH_MAX) return -1;
   char rev[PATH_MAX];
   memcpy(rev, spec, (size_t)(colon - spec));
   rev[colon - spec] = 0;
@@ -681,12 +742,29 @@ static int cat_id(git_oid *id, git_repository *repo, git_odb *odb, const char *s
   rc = odb_within_limit(odb, &rev_id, NULL, NULL);
   if (rc < 0) return rc;
   git_object *base = NULL, *tree = NULL;
-  git_tree_entry *entry = NULL;
   if (git_object_lookup(&base, repo, &rev_id, GIT_OBJECT_ANY) < 0) return -1;
   rc = bounded_peel(&tree, repo, odb, base, GIT_OBJECT_TREE);
-  if (!rc) rc = git_tree_entry_bypath(&entry, (git_tree *)tree, colon + 1);
-  if (!rc) git_oid_cpy(id, git_tree_entry_id(entry));
-  git_tree_entry_free(entry);
+  const char *part = colon + 1;
+  if (!rc) git_oid_cpy(id, git_object_id(tree));
+  while (!rc && *part) {
+    size_t len = strcspn(part, "/");
+    char name[PATH_MAX];
+    if (!len || len >= sizeof(name)) { rc = -1; break; }
+    memcpy(name, part, len);
+    name[len] = 0;
+    const git_tree_entry *entry = git_tree_entry_byname((git_tree *)tree, name);
+    if (!entry) { rc = -1; break; }
+    git_oid_cpy(id, git_tree_entry_id(entry));
+    if (!part[len]) break; // op_cat preflights the final object.
+    if (git_tree_entry_type(entry) != GIT_OBJECT_TREE) { rc = -1; break; }
+    rc = odb_within_limit(odb, id, NULL, NULL);
+    if (rc < 0) break;
+    git_tree *next = NULL;
+    if (git_tree_lookup(&next, repo, id) < 0) { rc = -1; break; }
+    git_object_free(tree);
+    tree = (git_object *)next;
+    part += len + 1;
+  }
   git_object_free(tree);
   git_object_free(base);
   return rc;
@@ -719,7 +797,7 @@ static int op_cat(job *j) {
     }
     TRY(lim);
     TRY(git_object_lookup(&obj, repo, &id, GIT_OBJECT_ANY));
-  } else if (git_revparse_single(&obj, repo, spec) < 0) {
+  } else {
     rc = fail(j, "badrev", "%s", arg(j, "spec"));
     goto done;
   }

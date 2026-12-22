@@ -60,6 +60,33 @@ export async function atomic(root, name, write, signal) {
   }
 }
 
+// Pin the checked inode and bound reads even when a writer appends concurrently.
+export async function* readChunks(file, signal, limit = 64 << 20) {
+  signal?.throwIfAborted()
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  try {
+    const st = fs.fstatSync(fd)
+    check(st.isFile() && st.nlink === 1, 403)
+    check(st.size <= limit, 413)
+    for (let pos = 0; pos < st.size;) {
+      signal?.throwIfAborted()
+      const chunk = Buffer.allocUnsafeSlow(Math.min(65536, st.size - pos))
+      const n = fs.readSync(fd, chunk, 0, chunk.length, pos)
+      check(n, 409)
+      yield chunk.subarray(0, n)
+      pos += n
+    }
+    const end = fs.fstatSync(fd)
+    check(end.size === st.size && end.nlink === 1 && end.mtimeMs === st.mtimeMs, 409)
+  } finally { fs.closeSync(fd) }
+}
+
+export async function readBytes(file, limit, signal) {
+  const chunks = []
+  for await (const chunk of readChunks(file, signal, limit)) chunks.push(chunk)
+  return Buffer.concat(chunks)
+}
+
 export async function sendFile(ctx, file, mime = 'application/octet-stream') {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
   try {

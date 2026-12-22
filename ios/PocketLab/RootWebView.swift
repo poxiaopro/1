@@ -51,7 +51,7 @@ struct RootWebView: UIViewControllerRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
             decisionHandler(action.targetFrame?.isMainFrame == true && BridgeContext.trusted(action.request.url) ? .allow : .cancel)
         }
 

@@ -13,6 +13,7 @@ final class AgentModelPipe {
     private(set) var handle: FileHandle?
     private let output = DispatchQueue(label:"dev.pocketlab.model.output")
     private var input = Data()
+    private var discardLine = false
     private struct Grant {
         let profile: Profile
         let confirmation: String?
@@ -51,20 +52,27 @@ final class AgentModelPipe {
     func connect(_ socket: FileHandle) {
         precondition(handle == nil)
         handle = socket
-        socket.readabilityHandler = { [weak self] file in
+        let (stream, inputQueue) = AsyncStream<Data>.makeStream()
+        socket.readabilityHandler = { file in
             let data = file.availableData
-            if data.isEmpty { file.readabilityHandler = nil }
-            Task { @MainActor in
-                guard let self, self.handle === file else { return }
-                if data.isEmpty {
-                    self.handle = nil
-                    self.input.removeAll()
-                    self.reset()
-                    self.output.async { file.closeFile() }
-                } else {
-                    self.consume(data)
-                }
+            if data.isEmpty {
+                file.readabilityHandler = nil
+                inputQueue.finish()
+            } else {
+                inputQueue.yield(data)
             }
+        }
+        Task { @MainActor [weak self] in
+            for await data in stream {
+                guard let self, self.handle === socket else { return }
+                self.consume(data)
+            }
+            guard let self, self.handle === socket else { return }
+            self.handle = nil
+            self.input.removeAll()
+            self.discardLine = false
+            self.reset()
+            self.output.async { socket.closeFile() }
         }
     }
 
@@ -142,10 +150,25 @@ final class AgentModelPipe {
     }
 
     private func consume(_ bytes: Data) {
-        input.append(bytes)
-        while let newline = input.firstIndex(of:10) {
-            let data = input.prefix(upTo:newline)
-            input.removeSubrange(...newline)
+        // Scan each byte once. Never rescan or retain a growing, oversized prefix.
+        var start = bytes.startIndex
+        while start < bytes.endIndex {
+            let end = bytes[start...].firstIndex(of: 10) ?? bytes.endIndex
+            if !discardLine {
+                if end - start > (8 << 20) - input.count {
+                    input.removeAll()
+                    discardLine = true
+                    reset()
+                } else {
+                    input.append(bytes[start..<end])
+                }
+            }
+            guard end < bytes.endIndex else { return }
+            start = end + 1
+            if discardLine { discardLine = false; continue }
+            let data = input
+            input = Data()
+            guard data.count <= 8 << 20 else { reset(); continue }
             guard let message = try? JSON.parse(data), let id = message["id"].string, UUID(uuidString:id) != nil else { continue }
             if message["cancel"].bool == true || calls[id] != nil { cancel(id); continue }
             guard let ticket = message["ticket"].string, let grant = grants[ticket], grant.active, grant.expires > .now,
@@ -174,6 +197,5 @@ final class AgentModelPipe {
                 } catch { if calls[id] === call { reply(id,error:true) } }
             }
         }
-        if input.count > 8 << 20 { input.removeAll(); reset() }
     }
 }

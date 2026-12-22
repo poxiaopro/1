@@ -3,7 +3,7 @@ import path from 'node:path'
 
 // Preserve the original functions when Node installs its per-worker fs wrappers.
 const { lstatSync, realpathSync } = fs
-export const sensitive = name => /^\.(?:env(?:\.|-|$)|envrc$|netrc$)/i.test(name)
+export const sensitive = name => /^\.(?:env[^/]*|netrc$)/i.test(name)
 export const privateName = name => sensitive(name) || /^\.(ios|pocketlab|zcode)$/i.test(name)
 export const regular = st => st.isDirectory() || (st.isFile() && st.nlink === 1)
 

@@ -24,10 +24,26 @@ const name = (signal) => (typeof signal === 'number'
 
 const token = process.env.DSH_IOS_PROCESS;
 if (token) {
-  const kill = process.kill;
+  const selfPid = process.pid;
+  const kill = process.kill.bind(process);
+  const nativeKill = process._kill.bind(process);
+  function deny() {
+    throw Object.assign(Error('Operation not permitted'), { code:'EPERM', syscall:'kill' });
+  }
+  // Node's public kill also dispatches through the mutable process._kill.
+  Object.defineProperty(process, '_kill', {
+    configurable: false, writable: false,
+    value(pid, signal) {
+      if (pid !== selfPid || !(selfPid > 0) || signal !== 0) deny();
+      return nativeKill(selfPid, 0);
+    },
+  });
   process.kill = function (pid, signal) {
+    if (pid !== selfPid || !(selfPid > 0)) deny();
+    if (signal === 0) return kill(selfPid, 0);
     const sig = name(signal ?? 'SIGTERM');
-    if (Number(pid) !== process.pid || signal === 0 || !(sig in constants.signals)) return kill.call(process, pid, signal);
+    if (typeof sig !== 'string' || !Object.hasOwn(constants.signals, sig))
+      throw Object.assign(Error('Unknown signal'), { code:'ERR_UNKNOWN_SIGNAL' });
     if (sig !== 'SIGKILL' && sig !== 'SIGSTOP' && process.listenerCount(sig) > 0) {
       process.emit(sig, sig);
     } else if (!IGNORED_BY_DEFAULT.has(sig)) {
