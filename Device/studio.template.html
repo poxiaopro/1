@@ -107,14 +107,14 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
  <button id="demo">{{Gamepad2}}<span>星尘巡游<small>创建独立示例项目</small></span>{{Play}}</button></div>
 </div></section>
 <section id="chat">
- <div class="row ribbon"><button id="threads">{{MessagesSquare}}<span id="threadTitle">新对话</span>{{ChevronDown}}</button><button id="newThread">{{SquarePen}}新会话</button></div>
+ <div class="row ribbon"><button id="threads">{{MessagesSquare}}<span id="threadTitle">新对话</span>{{ChevronDown}}</button><button id="mcpChat" hidden>MCP</button><button id="newThread">{{SquarePen}}新会话</button></div>
  <div id="feed" class="scroll"><div id="start">
  <div class="aiOrb">{{Sparkles}}</div>
  <h1 id="welcome"></h1><p id="intro"></p>
  <div id="starters"><button id="idea">{{Timer}}专注计时器</button><button id="explain">{{ScanText}}解读项目</button><button id="mobile">{{Smartphone}}适配手机</button><button id="checkCode">{{ListChecks}}审查代码</button></div>
  </div></div>
  <div class="jump-anchor"><button id="feedJump" hidden>有新输出 ↓</button></div>
- <div id="working" role="status" hidden></div>
+ <button id="children" hidden></button><div id="working" role="status" hidden></div>
  <div id="composer"><div class="actions"><button id="mode">{{WandSparkles}}<span>智能修改</span>{{ChevronDown}}</button><button id="skillPick">{{Blocks}}<span>技能</span></button></div><textarea id="prompt" rows="2" placeholder="描述功能、提出修改或询问代码…" maxlength="6000" aria-label="编程任务"></textarea>
  <div class="row"><button id="config">{{Cpu}}<span id="profile">配置模型</span>{{ChevronDown}}</button><button id="run" aria-label="发送任务">{{ArrowUp}}</button><button id="stop" aria-label="停止生成" hidden>{{Square}}</button></div></div>
 </section>
@@ -133,16 +133,17 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
 <section id="versions" hidden><div class="scroll padded"><div class="row"><h2>版本记录</h2><button id="gitVersions">{{GitBranch}} Git</button></div><div class="row cap"><h3>发布快照</h3><button id="publish">发布当前版本</button></div><div id="published" class="list"></div><h3>开发版历史</h3><p>每个项目保留最近 10 个修改前的版本。选择任一版本对比或恢复。</p><div id="snapshots" class="list"></div></div></section>
 <section id="shell" hidden>
  <div class="row ribbon"><button id="shellGit">{{GitBranch}}<span id="shellBranch">Git</span></button><div class="actions"><button id="cmdHistory" aria-label="历史命令">{{History}}</button><button id="clearCmd" aria-label="清屏">{{Eraser}}</button><button id="shellHelp" aria-label="终端帮助">{{CircleHelp}}</button></div></div>
- <div id="termOut" class="scroll"></div>
+ <button id="devPreview" class="primary" hidden></button><div id="termOut" class="scroll"></div>
  <div id="cmdStrip"><button>ls -la</button><button>tree</button><button>git status</button><button>git log</button><button>help</button></div>
  <form id="cmdForm"><span>❯</span><input id="cmd" placeholder="在 /work 执行命令" autocorrect="off" autocapitalize="off" spellcheck="false" autocomplete="off" enterkeyhint="send"><button id="execCmd" aria-label="执行命令">{{CornerDownLeft}}</button><button id="abortCmd" type="button" hidden>停止</button></form>
 </section>
 <section id="mine" hidden><div class="scroll home">
  <h1>我的</h1>
- <div class="row identity"><span class="mark">{{Layers}}</span><div><strong>PocketLab</strong><small id="summary"></small></div><small>v0.4.0</small></div>
+ <div class="row identity"><span class="mark">{{Layers}}</span><div><strong>PocketLab</strong><small id="summary"></small></div><small>v1.0.0</small></div>
  <div class="cap"><h3>智能体</h3></div>
  <div class="sheet">
   <button id="providers">{{Cpu}}<span>模型与供应商<small id="currentModel"></small></span>{{ChevronRight}}</button>
+  <button id="mcpMine" hidden>{{Blocks}}<span>MCP 服务器<small>HTTP / SSE / 本机 JS</small></span>{{ChevronRight}}</button>
   <button id="skills">{{Blocks}}<span>技能库<small id="skillCount"></small></span>{{ChevronRight}}</button>
   <button id="review">{{FileCheck2}}<span>写入前审阅更改</span><i class="switch"></i></button>
  </div>
@@ -150,7 +151,7 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
  <div class="sheet">
   <button id="appearance">{{Palette}}<span>外观与主题</span><small id="themeName"></small>{{ChevronRight}}</button>
   <button id="buzz">{{Vibrate}}<span>轻触反馈</span><i class="switch"></i></button>
-  <button id="about">{{Info}}<span>使用说明与隐私</span>{{ChevronRight}}</button>
+  <button id="about">{{Info}}<span>关于与隐私</span>{{ChevronRight}}</button>
  </div>
 </div></section>
 </main>
@@ -169,5 +170,20 @@ dialog .stack{display:grid;gap:8px;margin-top:15px}
 <p>使用支持工具调用的模型。请只连接可信网关。</p>
 <label class="remember"><input type="checkbox" id="remember">将设置和密钥保存在本机钥匙串</label><p id="error" role="alert"></p>
 <nav><button id="discard">取消</button><button class="primary" id="save">保存设置</button></nav></dialog>
+<dialog id="permission" aria-labelledby="permissionTitle">
+ <small>ZCode Core · 需要你的批准</small><h2 id="permissionTitle"></h2>
+ <pre id="permissionTarget"></pre><p id="permissionRisk"></p>
+ <details><summary>查看完整参数</summary><pre id="permissionArgs"></pre></details>
+ <nav><button id="stopTool">停止生成</button><button id="denyTool" autofocus>拒绝</button><button id="allowTool" class="primary">允许执行</button></nav>
+</dialog>
+<dialog id="gitCredentials" aria-labelledby="gitAction">
+ <h2 id="gitAction"></h2><p>仅本次操作使用。公开仓库可留空用户名和密码。</p>
+ <label>远程仓库<input id="gitURL" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://host/org/repo.git"></label>
+ <input id="gitBranch" aria-label="远程分支" placeholder="分支名称，如 main" autocapitalize="off" autocomplete="off">
+ <label>用户名<input id="gitUser" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+ <label>Personal Access Token / 密码<input id="gitPassword" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+ <p class="err" id="gitError" role="alert"></p>
+ <nav><button id="gitCancel">取消</button><button id="gitSubmit" class="primary">执行一次</button></nav>
+</dialog>
 <dialog id="check"><h2 id="question"></h2><p id="risk" hidden>API Key、任务和网页源码都会明文传输，沿途可能被读取或篡改。请确认这是你信任的网关和网络。</p><p id="detail" style="overflow-wrap:anywhere"></p><nav><button id="no">取消</button><button id="yes" class="primary">继续</button></nav></dialog>
 <script>/*BUNDLE*/</script></body></html>

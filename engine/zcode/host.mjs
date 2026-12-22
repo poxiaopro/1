@@ -46,6 +46,21 @@ export function mcpServers(root, servers = {}) {
   }))
 }
 
+// v4.2.0 pre-approves some Bash invocations (e.g. pwd) even in build
+// mode. Keep the native broker, risk assessment and explicit denials, but
+// require a fresh decision for each of the three advertised tool families.
+function enforceMobilePolicy(app, mode) {
+  if (mode === 'build') return
+  const policy = app.runtime.permissionService
+  const evaluate = policy.checkPermission.bind(policy)
+  policy.checkPermission = (request, ...args) => {
+    const result = evaluate(request, ...args)
+    if (result.decision === 'deny' || !['Write','Edit','Bash'].includes(request.toolName)) return result
+    if (mode === 'plan') return policy.deny(request, result, 'pocketlab.plan', 'This session is read-only')
+    return { ...policy.ask(request, result, 'pocketlab.guarded', 'Approve this tool call once'), approvalMode:'user-once' }
+  }
+}
+
 export class PocketLabZCodeHost {
   sessions = new Map()
   opening = Promise.resolve()
@@ -109,6 +124,9 @@ export class PocketLabZCodeHost {
       state.emit?.({ type: 'permission.request', sessionId: state.app.sessionId, payload: request }) })
     const execution = new IosExecutionAdapter(this.pool, directory, [directory], this.home)
     const env = this.env
+    // PocketLab guarded means per-call consent. Upstream guarded auto-runs
+    // ordinary writes, while build consults the manual broker for side effects.
+    const runtimeMode = mode === 'guarded' ? 'build' : mode
     const app = await core.createZCodeApp({
       env, sessionId, resume: !!sessionId, platform: 'ios', skipUserConfig: true,
       sessionStore: this.store, permissionBroker: broker, officialPluginRoots: [], pluginPreparation: noSeeds, pluginDiscovery: plugins,
@@ -118,7 +136,7 @@ export class PocketLabZCodeHost {
         executionConfig: core.createRuntimeAiSdkModelExecutionConfig(env) }),
       resolveInitialBashShellSelection: async () => shellSelection,
       executionPort: execution, fileSystemPort: new IosFileSystemAdapter(directory),
-      runtimeConfig: { workingDirectory: directory, mode, modelSelection, modelStreaming: 'on',
+      runtimeConfig: { workingDirectory: directory, mode:runtimeMode, modelSelection, modelStreaming: 'on',
         subagents: { enabled: true, alwaysBackground: false, builtInModelInheritParent: ['general-purpose','Explore'] }, titleGeneration: { enabled: false }, hooks: { enabled: false, events: {} }, dynamicWorkflowEnabled: false,
         runtimeFeatures: { nodeRepl: false, computerUse: false, browserUse: false },
         mcp: { enabled: !!Object.keys(mcp).length, servers: mcp } },
@@ -127,6 +145,8 @@ export class PocketLabZCodeHost {
     try {
       if (sessionId) await app.resume()
       else await app.runtime.ensureSessionPersistedForExternalActivity(title || 'PocketLab')
+      if (sessionId || runtimeMode === 'plan') await app.setMode(runtimeMode)
+      enforceMobilePolicy(app, mode)
       this.sessions.set(app.sessionId, state)
       return app.sessionId
     } catch (e) { await app.close(); throw e }

@@ -62,7 +62,7 @@ export function normalizeWorkspace(raw,fallbackProject,lazy=false){
  if(!Array.isArray(source)||!source.length)throw Error('项目库读取失败，原数据未改动。')
  const projects=source.map(p=>{
   if(lazy&&p?.id!==data?.active&&!p?.files)return {...p,versions:p.versions??[],chat:p.chat??[],published:loadSnapshots(p.published)}
-  if(!p?.files||typeof p.files['index.html']!=='string')throw Error('项目缺少入口，原数据未改动。')
+  if(!p?.files||!lazy&&typeof p.files['index.html']!=='string')throw Error('项目缺少入口，原数据未改动。')
   const project={...p,files:{...p.files},versions:p.versions??[],chat:p.chat??[],published:loadSnapshots(p.published)}
   if(!validRelease(p.release))delete project.release
   return project

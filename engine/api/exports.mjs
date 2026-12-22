@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { Zip, ZipPassThrough } from 'fflate'
-import { atomic, check, directory, safe } from './fs.mjs'
+import { atomic, check, directory, safe, key } from './fs.mjs'
 import { html } from './html.mjs'
 import { walk } from './previews.mjs'
 
@@ -38,7 +38,15 @@ export async function exportProject(ctx, previews) {
   const data = await ctx.json()
   const { format, snapshotId, entry = 'index.html' } = data
   check(['zip','html'].includes(format))
-  const root = previews.root(data.projectId ?? data.workspaceId, snapshotId)
+  const projectId = data.projectId ?? data.workspaceId
+  let root = previews.root(projectId, snapshotId)
+  if (data.miniappId !== undefined) {
+    check(!snapshotId)
+    const dir = safe(previews.ws.home, 'miniapps/' + key(data.miniappId))
+    const manifest = JSON.parse(fs.readFileSync(safe(dir, 'manifest.json'), 'utf8'))
+    check(manifest.projectId === projectId, 403)
+    root = safe(dir, key(manifest.version))
+  }
   const dir = directory(previews.ws.home, '.ios/exports')
   const exportId = randomUUID()
   const name = exportId + '.' + format

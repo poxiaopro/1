@@ -843,3 +843,52 @@ test('C10 HTTP relay enforces shared JSON reservations and per-message caps, rel
   assert.equal(active.size,0)
 })
 
+
+test('P3 guarded gates each mutation and resume enforces plan', async t => {
+  const home=tmp(t), dir=path.join(home,'project'), pool=new ShellPool()
+  fs.mkdirSync(dir)
+  const file_path=path.join(dir,'test.txt')
+  const calls=[['Write',{file_path,content:'first'}],['Edit',{file_path,old_string:'first',new_string:'second'}],
+    ['Bash',{command:'echo third > test.txt',description:'replace'}],['Bash',{command:'pwd',description:'inspect'}]]
+  const host=await PocketLabZCodeHost.open({home,pool,modelAdapter:fixtureModel(calls,new Set())})
+  t.after(async()=>{await host.close();await pool.close()})
+  const id=await host.create(dir,{mode:'guarded'})
+  const seen=[]
+  await host.turn(id,'make changes',e=>{
+    if(e.type!=='permission.request')return
+    seen.push([e.payload.toolName,fs.existsSync(file_path)?fs.readFileSync(file_path,'utf8'):null])
+    host.permission(id,e.payload.requestId,seen.length===1?'allow':'deny')
+  })
+  assert.deepEqual(seen,[['Write',null],['Edit','first'],['Bash','first'],['Bash','first']])
+  await host.create(dir,{sessionId:id,mode:'plan'})
+  calls.push(['Write',{file_path,content:'unexpected'}],['Bash',{command:'echo bad > test.txt',description:'overwrite'}])
+  await host.turn(id,'only plan',e=>{
+    if(e.type==='permission.request')host.permission(id,e.payload.requestId,'deny')
+  })
+  assert.equal(host.get(id).app.runtime.getPlanEnabled(),true)
+  await host.create(dir,{sessionId:id,mode:'guarded'})
+  assert.equal(host.get(id).app.runtime.getPlanEnabled(),false)
+  assert.equal(fs.readFileSync(file_path,'utf8'),'first')
+})
+
+test('P3 native snapshot diff, restore and immutable MiniApp export', async t => {
+  const {request,home}=await engine(t)
+  await create(request,{'index.html':'<html>frozen</html>','a.ts':'before','bin.dat':'\0raw'})
+  const snapshot=await request('POST',project+'snapshots')
+  const app=await request('POST','miniapps',snapshot)
+  await request('PUT',api+'write',{path:'index.html',content:'draft'})
+  await request('PUT',api+'write',{path:'bin.dat',content:'\0new'})
+  await request('POST',api+'delete',{path:'a.ts'})
+  await request('PUT',api+'write',{path:'added',content:'added'})
+  const {changes}=await request('POST',project+'snapshots/diff',snapshot)
+  assert.equal(changes.length,4)
+  assert.equal(changes.find(row=>row.path==='bin.dat').before,undefined)
+  assert.equal(changes.find(row=>row.path==='a.ts').before,'before')
+  for(const format of ['zip','html']){
+    const result=await request('POST','exports',{projectId:'p',miniappId:app.id,format})
+    const data=fs.readFileSync(path.join(home,'.ios/exports',path.basename(result.path)))
+    assert.match(Buffer.from(format==='zip'?unzipSync(data)['index.html']:data).toString(),/frozen/)
+  }
+  await request('POST',project+'snapshots/restore',snapshot)
+  assert.deepEqual((await request('POST',project+'snapshots/diff',snapshot)).changes,[])
+})

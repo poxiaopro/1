@@ -23,7 +23,7 @@ const jumpLine=StateField.define({
  provide:field=>EditorView.decorations.from(field)
 })
 export function editor(parent,path,doc,changed,readOnly=false){
- const lang={html,css,js:javascript,md:markdown,json}[path.split('.').pop().toLowerCase()]
+ const lang={html,css,js:javascript,mjs:javascript,cjs:javascript,ts:()=>javascript({typescript:true}),tsx:()=>javascript({typescript:true,jsx:true}),jsx:()=>javascript({jsx:true}),md:markdown,json}[path.split('.').pop().toLowerCase()]
  const view=new EditorView({doc,parent,extensions:[basicSetup,jumpLine,EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly),document.documentElement.classList.contains("light")?[]:oneDark,EditorView.lineWrapping,EditorView.contentAttributes.of({autocorrect:'off',autocapitalize:'off',spellcheck:'false'}),lang?lang():[],EditorView.updateListener.of(u=>{if(u.docChanged)changed(u.state.doc.toString())})]})
  let timer
  function jump(n){

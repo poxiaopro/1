@@ -253,3 +253,18 @@ dialog .stack button{white-space:normal}
  .typing #composer .actions{display:none}
  .typing #composer{margin-bottom:8px}
 }
+
+/* Native actions stay reachable on narrow displays and with the keyboard open. */
+#permission{border:1px solid var(--warn)}
+#permission h2{margin-top:6px}
+#permissionRisk,#permission>small{color:var(--warn)}
+#permission pre,#panelBody>pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:34dvh;overflow:auto;user-select:text;font:13px/1.6 var(--mono)}
+#permissionTarget{background:var(--bg);border-radius:12px;padding:12px}
+#permission nav{position:sticky;bottom:0;background:var(--paper);padding:8px 0}
+#permission nav,.actions.wrap{flex-wrap:wrap}
+#permission nav button{flex:1;padding-inline:6px}
+#children,#mcpChat{color:var(--a);font-size:13px}
+#children{align-self:flex-start;padding:4px 16px;min-height:32px}
+#devPreview{margin:4px 12px}
+#gitCredentials input,#panelBody select{width:100%;margin:5px 0 10px;padding:10px;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+#editor>p{padding:20px}

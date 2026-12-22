@@ -17,7 +17,7 @@ export * from './workspace.js'
 export function changes(before,after){
  const paths=[...new Set([...Object.keys(before),...Object.keys(after)])]
  return paths.filter(k=>before[k]!==after[k]).map(k=>({
-  path:k, chunks:diffLines(before[k]||'',after[k]||'',{timeout:80})||[{value:'大文件暂不显示逐行差异'}]
+  path:k, chunks:diffLines(typeof before[k]==='string'?before[k]:'',typeof after[k]==='string'?after[k]:'',{timeout:80})||[{value:'大文件暂不显示逐行差异'}]
  }))
 }
 export function repositoryZip(files,repo){
@@ -39,13 +39,13 @@ export function archive(files){
  return btoa(data)
 }
 // Bound actual decompressed bytes before allocating the project strings.
-export function importArchive(data){
+export function importArchive(data,nativePath){
  if(data.length>2500000)throw Error('ZIP 文件过大。')
  const files=Object.create(null)
  let total=0,started=0,finished=0
  const unzip=new Unzip(file=>{
   if(file.name.endsWith('/'))return
-  const path=validPath(file.name)
+  const path=(nativePath||validPath)(file.name)
   if(++started>48||Object.hasOwn(files,path))throw Error('项目文件过多或存在重名文件。')
   files[path]=''
   const decoder=new TextDecoder('utf-8',{fatal:true})
@@ -61,7 +61,8 @@ export function importArchive(data){
  unzip.register(UnzipInflate)
  for(let i=0;i<data.length;i+=1024)unzip.push(data.subarray(i,i+1024),i+1024>=data.length)
  if(started!==finished)throw Error('ZIP 文件不完整。')
- validate(files)
+ if(!nativePath)validate(files)
+ else if(Object.values(files).some(text=>text.includes('\0')))throw Error('ZIP 中含二进制文件。')
  return {...files}
 }
 // Inline local text dependencies for a standalone HTML export. The ZIP retains the original files.

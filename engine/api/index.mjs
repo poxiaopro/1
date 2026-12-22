@@ -1,3 +1,4 @@
+import { history } from './history.mjs'
 import { Workspaces } from './workspaces.mjs'
 import { files, check } from './fs.mjs'
 import { Terminals } from './terminal.mjs'
@@ -41,7 +42,7 @@ export function createAPI(home, pool) {
         if (id === 'migrate-legacy' && method === 'POST') return ws.create(await ctx.json(), true)
         if (op === 'fs') return files(ctx, ws.resolve(id), sub)
         if (op === 'git' && sub === 'run') return git(ctx, ws.resolve(id))
-        if (op === 'snapshots' && method === 'POST') return previews.snapshot(id, ctx.signal)
+        if (op === 'snapshots' && method === 'POST') return sub ? history(ctx, previews, id, sub) : previews.snapshot(id, ctx.signal)
         check(!op && id, 404)
         if (method === 'GET') return ws.get(id)
         if (method === 'PUT' || method === 'PATCH') return ws.update(id, await ctx.json())

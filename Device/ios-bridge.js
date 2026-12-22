@@ -1,5 +1,3 @@
-import {validPath} from './paths.js'
-
 // Only loaded by the iOS bundle. Keep the desktop and legacy hosts independent.
 const handlers=window.webkit?.messageHandlers
 if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
@@ -49,46 +47,105 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
    run().catch(call.fail)
   })
  }
+ const inline=512*1024,block=1024*1024
+ const binary=/\.(?:png|jpe?g|gif|webp|avif|ico|pdf|zip|gz|tar|woff2?|ttf|mp[34]|mov|wav|wasm|bin|sqlite|db)$/i
+ function filePath(name){
+  if(!name||/[\\\x00-\x1f]/.test(name)||name.split('/').some(p=>!p||p.startsWith('.')||p==='node_modules'||p==='__proto__'))throw Error('请选择项目内的普通文件路径。')
+  return name
+ }
+ async function readText(projectId,path,size){
+  const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
+  const parts=[]
+  for(let offset=0;offset<size;offset+=block){
+   const end=Math.min(offset+block,size)
+   const {dataB64}=await engine('fs.read',{projectId,path,...(size>inline?{range:'bytes='+offset+'-'+(end-1)}:{})})
+   const bytes=decode(dataB64)
+   if(bytes.length!==end-offset)throw Error('文件大小已改变，请重新加载。')
+   if(bytes.includes(0))return {size,binary:true}
+   try{parts.push(decoder.decode(bytes,{stream:end<size}))}catch{return {size,binary:true}}
+  }
+  return parts.join('')
+ }
+ async function materialize(project,path){
+  const prior=project.files[path]
+  if(!prior?.lazy)return
+  const value=await readText(project.id,path,prior.size)
+  if(project.files[path]!==prior)return
+  project.files[path]=known.get(project.id)[path]=value
+ }
  async function readFiles(projectId){
   const files=Object.create(null),folders=['']
   let total=0
   while(folders.length){
    const listing=await engine('fs.list',{projectId,path:folders.pop()})
    for(const {type,path,size} of listing.files){
-    if(path.split('/').some(p=>p.startsWith('.')||p==='node_modules'))continue
-    if(type==='directory'){if(path.length<128)folders.push(path);continue}
-    try{validPath(path)}catch{continue}
-    if(size>720000||total+size>1800000||Object.keys(files).length>=48)continue
-    const {dataB64}=await engine('fs.read',{projectId,path})
-    try{files[path]=new TextDecoder('utf-8',{fatal:true}).decode(decode(dataB64));total+=size}catch{}
+    try{filePath(path)}catch{continue}
+    if(type==='directory'){folders.push(path);continue}
+    if(binary.test(path)||size>64*block)files[path]={size,binary:true}
+    else if(size>inline||total+size>1800000)files[path]={size,lazy:true}
+    else{files[path]=await readText(projectId,path,size);total+=size}
    }
   }
-  if(!Object.hasOwn(files,'index.html'))throw Error('项目缺少可编辑的 index.html，原文件已保留。')
-  known.set(projectId,{...files})
+  known.set(projectId,Object.assign(Object.create(null),files))
   return files
+ }
+ function encode(bytes){
+  let raw=''
+  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
+  return btoa(raw)
+ }
+ async function fsWriteChunked(projectId,path,content,signal){
+  signal?.throwIfAborted()
+  const first={projectId,path:filePath(path),createParents:true}
+  if(typeof content==='string'&&content.length<=inline/3)return engine('fs.write',{...first,content})
+  const data=new Blob([content])
+  if(data.size>64*block)throw Error('文件超过 64 MiB。')
+  if(data.size<=inline&&typeof content==='string')return engine('fs.write',{...first,content})
+  let uploadId,offset=0
+  try{
+   do{
+    signal?.throwIfAborted()
+    const end=Math.min(data.size,offset+(data.size<=block?inline:block))
+    const final=end===data.size
+    const bytes=new Uint8Array(await data.slice(offset,end).arrayBuffer())
+    signal?.throwIfAborted()
+    const reply=await engine('fs.write',{...(uploadId?{uploadId,offset}:first),dataB64:encode(bytes),final})
+    if(final)return reply
+    uploadId??=reply.uploadId
+    if(!uploadId||uploadId!==reply.uploadId||reply.offset!==end)throw Error('分块上传偏移异常。')
+    offset=end
+   }while(offset<data.size)
+  }catch(error){
+   if(uploadId)await engine('fs.write',{uploadId,abort:true}).catch(()=>{})
+   throw error
+  }
  }
  async function load(){
   const index=await studio('loadWorkspace')
   if(!index.projects.length)return ''
   const active=index.activeProjectId||index.projects[0].id
   const current=index.projects.find(p=>p.id===active)
-  for(const p of index.projects)known.set(p.id,null)
+  for(const p of index.projects){
+   known.set(p.id,null)
+   p.mode??='core'
+   p.servers=p.preferences?.servers||{}
+  }
   current.files=await readFiles(active)
   return {...index,...current.preferences,active}
  }
  async function save(db){
   for(const project of db.projects){
-   const {files,id,active,preferences,...meta}=project
+   const {files,id,active,preferences,servers,...meta}=project
    const selected=db.active===id
    if(!known.has(id)){
     await studio('workspaces.create',{meta:{id,name:meta.name}})
-    known.set(id,{})
+    known.set(id,Object.create(null))
    }
    const before=known.get(id)
    if(files&&before){
     for(const [path,content] of Object.entries(files)){
-     if(before[path]===content)continue
-     await engine('fs.write',{projectId:id,path,content,createParents:true})
+     if(typeof content!=='string'||before[path]===content)continue
+     await fsWriteChunked(id,path,content)
      before[path]=content
     }
     for(const path of Object.keys(before)){
@@ -98,7 +155,7 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
     }
    }
    if(selected||files)await studio('storeWorkspace',{projectId:id,meta:{...meta,active:selected,
-    ...(selected?{preferences:{options:db.options,skills:db.skills}}:{})}})
+    ...(selected?{preferences:{options:db.options,skills:db.skills,servers:servers||{}}}:{})}})
   }
   for(const id of known.keys())if(!db.projects.some(p=>p.id===id)){
    await studio('workspaces.delete',{projectId:id})
@@ -147,50 +204,98 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
     term.lines.push([event.text.trimEnd(),event.type==='stderr'?'warn':''])
     term.lines=term.lines.slice(-80);draw()
    }
-   if(event.type==='listening'){term.lines.push(['127.0.0.1:'+event.port,'dim']);draw()}
+   if(event.type==='listening'&&Number.isInteger(event.port)){term.port=event.port;term.lines.push(['127.0.0.1:'+event.port,'dim']);draw()}
   })
   try{
    const result=await terminal('run',{sid,command,requestId})
    term.cwd=result.cwd
    if(result.exitCode!==0)term.lines.push(['退出码 '+result.exitCode,'warn'])
   }finally{
-   commands.delete(requestId)
+   delete term.port;commands.delete(requestId)
    signal.removeEventListener('abort',abort)
    project.files=await readFiles(projectId)
   }
  }
- async function publish(project,label){
-  const projectId=project.id
-  const {snapshotId}=await engine('snapshots.create',{projectId})
-  const options={projectId,name:label,entry:'index.html',snapshotId}
-  const id=project.miniappId
-  return id?engine('miniapps.publish',{...options,id}):engine('miniapps.create',options)
+ const connections=new Map(),sessionServers=new Map()
+ const structuredCloneServers=servers=>JSON.parse(JSON.stringify(servers||{}))
+ const skills=projectId=>engine('agent.skills',{projectId})
+ const subagents=sid=>engine('agent.subagents',{sid})
+ async function mcp(params){
+  const result=await engine('agent.mcp',params)
+  if(params.action){
+   if(!connections.has(params.sid))connections.set(params.sid,new Map())
+   connections.get(params.sid).set(params.name,{action:params.action,config:JSON.stringify(sessionServers.get(params.sid)?.[params.name])})
+  }
+  return result
  }
- async function agent({project,profileId,confirmedHTTP,prompt,signal,approve,onText}){
+ const gitRun=(projectId,args,stdin='',credentials)=>engine('git.run',{projectId,args,stdin,...(credentials?{credentials}:{})})
+ const snapshot=projectId=>engine('snapshots.create',{projectId})
+ const history=(projectId,snapshotId,restore=false)=>engine(restore?'snapshots.restore':'snapshots.diff',{projectId,snapshotId})
+ const saveCopy=options=>studio('saveCopy',options)
+ const miniapps={
+  list:()=>engine('miniapps.list'),get:id=>engine('miniapps.get',{id}),
+  create:options=>engine('miniapps.create',options),publish:options=>engine('miniapps.publish',options),
+  delete:id=>engine('miniapps.delete',{id})
+ }
+ async function publish(project,label,id=project.miniappId,entry='index.html'){
+  const projectId=project.id
+  const {snapshotId}=await snapshot(projectId)
+  const options={projectId,name:label,entry,snapshotId}
+  const result=await (id?miniapps.publish({...options,id}):miniapps.create(options))
+  return {...result,snapshotId}
+ }
+ async function agent({project,profileId,confirmedHTTP='',prompt,signal,approve,onText,onEvent,onSession}){
   const projectId=project.id,thread=project.threadId
   const sessions=project.coreSessions??={}
   const previous=Object.hasOwn(sessions,thread)?sessions[thread]:null
-  const requestId=crypto.randomUUID()
+  const requestId=crypto.randomUUID(),mode=project.mode==='plan'?'plan':'guarded'
+  signal.throwIfAborted()
   const {sid}=await engine(previous?'agent.resume':'agent.create',{
-   projectId,mode:'guarded',profileId,confirmedHTTP,...(previous?{sid:previous}:{})
+   projectId,mode,servers:project.servers||{},profileId,confirmedHTTP,...(previous?{sid:previous}:{})
   })
   sessions[thread]=sid
-  let response
-  const cancel=()=>engine('agent.cancel',{sid}).catch(()=>{})
+  sessionServers.set(sid,structuredCloneServers(project.servers))
   signal.throwIfAborted()
+  // A resume creates a fresh upstream MCP client. Reapply explicit choices
+  // only to the same session and unchanged endpoint.
+  for(const [name,entry] of connections.get(sid)||[]){
+   if(!project.servers?.[name]||entry.config!==JSON.stringify(project.servers[name]))continue
+   await engine('agent.mcp',{sid,name,action:entry.action})
+   signal.throwIfAborted()
+  }
+  onSession?.(sid)
+  const mutations=new Set()
+  let response,stop,permissions=Promise.resolve()
+  const stopped=new Promise((_,reject)=>{stop=reject})
+  const cancel=()=>{
+   engine('agent.cancel',{sid}).catch(()=>{})
+   stop(signal.reason)
+  }
   signal.addEventListener('abort',cancel,{once:true})
-  turns.set(requestId,async packet=>{
+  turns.set(requestId,packet=>{
    if(packet.sid!==sid||signal.aborted)return
    const {type,payload}=packet.event
-   if(type==='permission.request'){
-    const decision=await approve(payload,signal)
-    if(!signal.aborted)await engine('agent.permission',{sid,requestId:payload.requestId,decision})
+   onEvent?.(packet.event,sid)
+   if(type==='tool.updated'&&payload.toolCallId){
+    if(['Write','Edit','Bash'].includes(payload.toolName))mutations.add(payload.toolCallId)
+    if(payload.result?.success&&mutations.delete(payload.toolCallId)){
+     return readFiles(projectId).then(files=>{if(!signal.aborted)project.files=files})
+    }
    }
-   if(type==='model.streaming'&&payload.kind==='text_delta')onText(payload.delta)
+   if(type==='permission.request'){
+    // Serialise parallel tool requests. WebKit awaits each receive callback.
+    permissions=permissions.then(async()=>{
+     if(signal.aborted)return
+     const allowed=mode!=='plan'&&await approve(payload,signal)==='allow'
+     if(!signal.aborted)await engine('agent.permission',{sid,requestId:payload.requestId,decision:allowed?'allow':'deny'})
+    }).catch(error=>{stop(error);engine('agent.cancel',{sid}).catch(()=>{})})
+    return permissions
+   }
+   if(type==='model.streaming'&&payload.kind==='text_delta')onText?.(payload.delta)
    if(type==='turn.completed')response=payload.response
   })
   try{
-   await engine('agent.turn',{sid,prompt,requestId})
+   await Promise.race([engine('agent.turn',{sid,prompt,requestId}).then(()=>permissions),stopped])
    signal.throwIfAborted()
    if(typeof response!=='string')throw Error('ZCode 回合未完成。')
    return response
@@ -201,5 +306,6 @@ if(handlers?.engine&&handlers?.studio&&handlers?.terminal){
   }
  }
  window.PocketLabTransport={receive}
- window.PocketLabNative={load,save,agent,publish,model,preview,close,readFiles,run}
+ window.PocketLabNative={load,save,agent,publish,model,preview,close,readFiles,run,materialize,filePath,
+  skills,subagents,mcp,gitRun,snapshot,history,saveCopy,miniapps,fsWriteChunked}
 }

@@ -60,7 +60,7 @@ function item(title,desc,fn,current=false){
  return b
 }
 function project(name,html=starter){
- return {id:uid(),name,files:{'index.html':html},chat:[],versions:[],published:[],updated:Date.now()}
+ return {id:uid(),name,...(ios?{mode:'core',servers:{}}:{}),files:{'index.html':html},chat:[],versions:[],published:[],updated:Date.now()}
 }
 let readOnlyReason='',storeError='',pendingJump
 const alerts=new Map()
@@ -90,7 +90,11 @@ function storeWorkspace(nextDb){
  if(readOnlyReason)return Promise.reject(Error(readOnlyReason))
  if(ios){
   const copy=structuredClone(nextDb)
-  queue=queue.catch(()=>{}).then(()=>ios.save(copy))
+  const histories=nextDb.projects.map(p=>p.versions.slice())
+  queue=queue.catch(()=>{}).then(()=>{
+   copy.projects.forEach((p,i)=>{p.versions=histories[i].filter(v=>v.snapshotId||v.files)})
+   return ios.save(copy)
+  })
   return queue
  }
  let value
@@ -147,6 +151,15 @@ function changed(){
 }
 async function flush(){if(dirty)await persist();else await queue.catch(()=>{})}
 function withCheckpoint(title){
+ if(ios){
+  // Snapshot before the queued fs.write, without copying large files into meta.
+  const owner=proj,entry={title,time:Date.now()}
+  queue=queue.catch(()=>{}).then(async()=>{
+   const {snapshotId}=await ios.snapshot(owner.id)
+   entry.snapshotId=snapshotId
+  }).catch(report)
+  return [entry,...proj.versions].slice(0,10)
+ }
  return [{title,time:Date.now(),files:{...proj.files}},...proj.versions].slice(0,10)
 }
 function checkpoint(title){
@@ -335,7 +348,35 @@ function create(newProj){
  return switchTo(newProj)
 }
 function newProject(){
- askName('新建项目','新项目 '+(db.projects.length+1),name=>create(project(name)))
+ const name='新项目 '+(db.projects.length+1)
+ if(!ios)return askName('新建项目',name,n=>create(project(n)))
+ const body=panel('选择启动模板'),list=element('div','','list')
+ const add=(label,detail,make)=>list.append(item(label,detail,()=>askName('新建项目',name,n=>create({...project(n),files:make()}))))
+ add('空白网页应用','从 index.html 开始',()=>({'index.html':starter}))
+ add('React MiniApp 模板','内置 React 19 · 无需联网即可运行',()=>({
+  'index.html':starter.replace('<h1>Hello, PocketLab!</h1>','<main id="root"></main>\n  <script src="react.min.js"></script>\n  <script src="app.js"></script>'),
+  'react.min.js':REACT_RUNTIME,
+  'app.js':`function Counter() {
+  const [count, setCount] = React.useState(0)
+  return React.createElement('button', {
+    style: {padding: 20, borderRadius: 16, fontSize: 20},
+    onClick: () => setCount(count + 1)
+  }, '已点击 ' + count + ' 次')
+}
+createRoot(document.getElementById('root')).render(React.createElement(Counter))
+`
+ }))
+ add('Node.js 脚本 / 本地服务模板','在终端运行 node server.js 后点预览',()=>({
+  'server.js':`const http = require('node:http')
+http.createServer((req, res) => {
+  res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'})
+  res.end('<meta name="viewport" content="width=device-width"><h1>Hello, PocketLab!</h1>')
+}).listen(0, '127.0.0.1')
+`,
+  'README.md':'在终端执行 node server.js，点击预览。返回终端后点停止可关闭服务。'
+ }))
+ add('星尘巡游示例','直接运行互动示例',()=>({'index.html':SAMPLE}))
+ body.append(list)
 }
 function projects(){
  const body=panel('本机项目')
@@ -362,9 +403,27 @@ function projects(){
 function openCode(){
  cm?.destroy();lastChange=0
  const list=el('fileSelect')
- if(!Object.hasOwn(proj.files,path))path='index.html'
- list.replaceChildren(...Object.keys(proj.files).map(k=>new Option(k,k,false,k===path)))
+ if(!Object.hasOwn(proj.files,path))path=Object.keys(proj.files).find(k=>!proj.files[k]?.binary)||Object.keys(proj.files)[0]||''
+ const current=proj.files[path],project=proj,selected=path
+ cm=null
+ if(!path){
+  list.replaceChildren();el('fileStrip').replaceChildren()
+  el('editor').replaceChildren(element('p','项目为空，点击「文件」新建文件。'));return
+ }
+ list.replaceChildren(...Object.keys(proj.files).map(k=>new Option(k+(proj.files[k]?.binary?' · 只读':''),k,false,k===path)))
  fileStrip()
+ if(ios){
+  const root=el('editor')
+  root.replaceChildren()
+  if(current?.binary){root.append(element('p','二进制或超限文件 · 只读 · '+sizeOf(current)));return}
+  if(current?.lazy){
+   root.append(element('p','正在按需分块读取…'))
+   ios.materialize(project,selected).then(()=>{
+    if(active==='files'&&proj===project&&path===selected)openCode()
+   }).catch(report)
+   return
+  }
+ }
  cm=editor(el('editor'),path,proj.files[path],content=>{
   if(content===proj.files[path])return
   const now=Date.now()
@@ -373,7 +432,10 @@ function openCode(){
  },!!readOnlyReason)
 }
 function tab(name,previewOptions){
- if(!proj||task||commandTask)return
+ if(!proj||task||commandTask&&!(ios&&getTerm().port&&['preview','shell'].includes(name)))return
+ if(ios&&name==='preview'&&!previewOptions?.miniappId&&!previewOptions?.devPort&&!Object.hasOwn(proj.files,'index.html')){
+  toast('没有 index.html，可在终端启动 Node.js 服务后预览。');name='shell'
+ }
  if(ios&&active==='preview')ios.close()
  if(cm){cm.destroy();cm=null}
  if(frame){frame.remove();frame=null}
@@ -392,9 +454,10 @@ function tab(name,previewOptions){
 }
 function newFile(){
  askName('新建文件','style.css',async name=>{
-  validPath(name)
+  const checkPath=ios?.filePath||validPath
+  checkPath(name)
   if(Object.hasOwn(proj.files,name))throw Error('文件已存在。')
-  const files={...proj.files,[name]:''};validate(files)
+  const files={...proj.files,[name]:''};if(!ios)validate(files)
   checkpoint('新建 '+name);proj.files=files;path=name;changed()
   dismiss();tab('files');await flush()
  })
@@ -419,13 +482,14 @@ function fileList(){
  }
  const actions=element('div','','stack')
  actions.append(button('新建文件',newFile,'primary'),button('导入文件',()=>el('upload').click()))
- if(path!=='index.html')actions.append(button('重命名或移动当前文件',()=>{
+ if(path&&typeof proj.files[path]==='string'&&(ios||path!=='index.html'))actions.append(button('重命名或移动当前文件',()=>{
   askName('输入新的文件路径',path,async name=>{
    if(name===path)return dismiss()
-   validPath(name)
+   const checkPath=ios?.filePath||validPath
+   checkPath(name)
    if(Object.hasOwn(proj.files,name))throw Error('目标文件已存在。')
    const files={...proj.files,[name]:proj.files[path]}
-   delete files[path];validate(files)
+   delete files[path];if(!ios)validate(files)
    checkpoint('移动 '+path);proj.files=files;path=name;changed()
    dismiss();openCode();await flush()
   })
@@ -434,7 +498,7 @@ function fileList(){
   checkpoint('删除 '+path);delete proj.files[path];path='index.html';changed();dismiss();openCode();await flush()
  }),'warn'))
  actions.hidden=!!readOnlyReason
- body.append(list,actions,element('p','新建文件时输入 src/main.js 即可建目录。支持 HTML、CSS、JS、JSON、MD、TXT。入口为 index.html。'))
+ body.append(list,actions,element('p',ios?'输入 src/main.ts 可创建多级目录，二进制文件只读。':'新建文件时输入 src/main.js 即可建目录。支持 HTML、CSS、JS、JSON、MD、TXT。入口为 index.html。'))
 }
 el('upload').onchange=async e=>{
  const incoming=[...e.target.files];e.target.value=''
@@ -445,19 +509,22 @@ el('upload').onchange=async e=>{
    if(incoming.length!==1)throw Error('请单独选择一个 ZIP 项目。')
    const file=incoming[0]
    if(file.size>2500000)throw Error('ZIP 文件过大。')
-   const files=importArchive(new Uint8Array(await file.arrayBuffer()))
+   const files=importArchive(new Uint8Array(await file.arrayBuffer()),ios?.filePath)
    if(current!==proj||task||commandTask)return
    askName('导入为新项目',file.name.slice(0,-4),name=>create({...project(name),files}))
    return
   }
   const entries={}
   for(const f of incoming){
-   if(f.size>720000)throw Error('文件过大：'+f.name)
+   if(f.size>(ios?64*1024*1024:720000))throw Error('文件过大：'+f.name)
    const name=incoming.length===1&&/\.html$/i.test(f.name)?'index.html':f.name
-   entries[validPath(name)]=await f.text()
+   const key=(ios?ios.filePath:validPath)(name)
+   if(proj.files[key]?.binary)throw Error('无法覆盖只读文件')
+   entries[key]=ios?new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await f.arrayBuffer()):await f.text()
+   if(ios&&entries[key].includes('\0'))throw Error('仅支持导入 UTF-8 文本。')
   }
   if(current!==proj||task||commandTask)return
-  validate({...proj.files,...entries})
+  if(!ios)validate({...proj.files,...entries})
   const names=Object.keys(entries),overlap=names.filter(k=>k in proj.files)
   confirmPanel('导入 '+names.length+' 个文件',overlap.length?'将替换 '+overlap.join('、')+'，原内容保留在版本记录。':names.join('、'),async()=>{
    checkpoint('导入文件');Object.assign(proj.files,entries);path=names[0];changed()
@@ -465,14 +532,24 @@ el('upload').onchange=async e=>{
   })
  }catch(err){report(err)}
 }
+async function nativeCheckpoint(title){
+ const {snapshotId}=await ios.snapshot(proj.id)
+ proj.versions=[{title,time:Date.now(),snapshotId},...proj.versions].slice(0,10)
+ await persist()
+}
 function versions(){
  publishedList()
  const list=el('snapshots');list.replaceChildren()
  for(const v of proj.versions){
-  list.append(item(v.title,pretty(v.time)+' · 修改前的版本',()=>{
+  if(!v.files&&!v.snapshotId)continue
+  list.append(item(v.title,pretty(v.time)+' · 修改前的版本',async()=>{
    const body=panel('此版本 → 当前版本'),diff=element('div')
    diff.id='diff'
-   const edits=changes(v.files,proj.files)
+   await flush()
+   const edits=v.snapshotId?(await ios.history(proj.id,v.snapshotId)).changes.map(row=>({
+    path:row.path,chunks:row.before===undefined?[{value:({added:'新增',modified:'修改',deleted:'删除'})[row.kind]+' · 未展开内容'}]:
+     changes({file:row.before},{file:row.after})[0]?.chunks||[{value:'文件状态改变'}]
+   })):changes(v.files,proj.files)
    if(!edits.length)diff.append(element('p','文件与当前项目一致。'))
    for(const change of edits){
     diff.append(element('h3',change.path))
@@ -483,7 +560,11 @@ function versions(){
    }
    body.append(diff)
    if(edits.length&&!readOnlyReason)body.append(button('恢复此版本',async()=>{
-    checkpoint('版本恢复');proj.files={...v.files};path='index.html';changed();dismiss();versions();await flush();toast('已恢复项目文件')
+    if(v.snapshotId){
+     await nativeCheckpoint('恢复前备份')
+     try{await ios.history(proj.id,v.snapshotId,true)}finally{proj.files=await ios.readFiles(proj.id)}
+    }else{checkpoint('版本恢复');proj.files={...v.files}}
+    path='index.html';changed();dismiss();versions();await flush();toast('已恢复项目文件')
    },'primary'))
   }))
  }
@@ -493,10 +574,10 @@ async function publish(){
  askName('发布快照',proj.name,async label=>{
   await flush()
   if(ios){
+   if(!Object.hasOwn(proj.files,'index.html'))throw Error('发布网页应用需要 index.html。')
    const app=await ios.publish(proj,label)
-   const release=recordRelease(proj).release
-   await commitProject({release,miniappId:app.id,miniappTitle:app.name,miniappPublished:app.publishedAt})
-   dismiss();versions();toast('已发布 '+app.name)
+   await commitProject({miniappId:app.id,miniappTitle:app.name,miniappPublished:app.publishedAt})
+   dismiss();versions();if(active==='desk')dashboard();toast('已发布 '+app.name)
    return
   }
   const {published,release}=createPublishedSnapshot(proj,label,db)
@@ -545,7 +626,7 @@ async function exportCopy(format,destination,name,repo=false){
   }
   if(ios){
    await flush()
-   outcome=await native('saveCopy',{projectId:base.id,stem,format})
+   outcome=await ios.saveCopy({projectId:base.id,stem,format})
   }else{
   const html=repo?repositoryZip(files,base.repo):format==='zip'?archive(files):bundle(files)
   if(repo&&html.length>4000000)throw Error('仓库过大，请单独导出源码。')
@@ -558,7 +639,7 @@ async function exportCopy(format,destination,name,repo=false){
  }
  deskAlert('export')
  dismiss()
- if(format==='html'&&!readOnlyReason&&db.projects.includes(base)){
+ if(!ios&&format==='html'&&!readOnlyReason&&db.projects.includes(base)){
   base.release=recordRelease({...base,files}).release
   if(active==='desk')dashboard()
   await persist()
@@ -618,13 +699,18 @@ window.addEventListener('message',e=>{
   deskAlert('preview','运行失败 · '+e.data.msg.slice(0,260),()=>tab('preview'))
  }
 })
+let lastPreview
 function preview(options){
+ lastPreview=options
  frame?.remove();frame=null
  const root=el('view')
  root.replaceChildren();el('logs').replaceChildren();el('console').hidden=true;el('expression').value=''
  try{
   if(ios){
    el('repl').hidden=true
+   el('terminal').hidden=true
+   el('viewTitle').textContent=options?.devPort?'127.0.0.1:'+options.devPort:options?.miniappId?'MiniApp · 发布版':'index.html'
+   el('backEdit').setAttribute('aria-label',options?.devPort?'返回终端':'返回编辑器')
    return ios.preview(proj.id,root,flush,options).catch(e=>deskAlert('preview','预览失败 · '+text(e),()=>tab('preview')))
   }
   const output=bundle(proj.files)
@@ -660,56 +746,158 @@ function begin(){
  const prompt=el('prompt').value.trim()
  if(!prompt){el('prompt').focus();return}
  if(!profile){prefs.edit(true);return}
- validate(proj.files)
+ const core=ios&&['core','plan'].includes(proj.mode)
+ if(!core&&!(ios&&proj.mode==='ask'))validate(proj.files)
  const plain=profile.address.startsWith('http://')
  el('risk').hidden=!plain
  el('yes').classList.toggle('plain',plain)
  el('yes').textContent=plain?'明文发送':'继续'
  el('question').textContent=plain?'通过 HTTP 发送本次任务？':'发送给模型？'
  el('detail').textContent='将当前项目的全部文件、最近 6 条消息、选中技能和任务发送到 '+prefs.target(profile.address)+'，模型为 '+profile.model+'。最多 6 轮，可能产生费用。修改前会自动保存历史版本。'
- const core=ios&&proj.mode==='core'
- if(core)el('detail').textContent='使用 ZCode Core，模型为 '+profile.model+'，发送至 '+prefs.target(profile.address)+'。工具可读取项目，修改会直接写入本机。停止后已执行的写入仍会保留。'
+ if(ios&&proj.mode==='ask')el('detail').textContent='将已加载文本（最多 45 万字符）、最近 6 条消息和任务发送至 '+prefs.target(profile.address)+'，不调用工具。'
+ if(core)el('detail').textContent='使用 ZCode Core，模型为 '+profile.model+'，发送至 '+prefs.target(profile.address)+'。'+(proj.mode==='plan'?'仅只读分析和规划。':'可读取项目。每次写入、编辑和运行命令前都需你批准。停止后已执行的写入仍会保留。')
  el('yes').onclick=()=>{el('check').close();(core?runCore:run)(prompt,profile,plain?profile.address:'').catch(report)}
  el('check').showModal()
 }
 function approveTool(request,signal){
- const body=panel('ZCode 请求使用 '+request.toolName),dialog=el('panel')
- body.append(element('pre',JSON.stringify(request,null,2)))
+ const dialog=el('permission'),input=request.input||{},tool=request.toolName
+ el('permissionTitle').textContent='允许执行 '+tool+'？'
+ el('permissionTarget').textContent=input.command||input.file_path||input.path||request.path||request.command||'请检查工具参数'
+ el('permissionRisk').textContent=(tool==='Bash'?'此命令可能删除文件、联网或运行项目代码。':'此操作可能覆盖文件或改变项目状态。')+' 仅授权本次调用。'
+ el('permissionArgs').textContent=JSON.stringify(input,null,2)
  return new Promise(resolve=>{
-  let decision='deny'
-  const abort=()=>dismiss()
-  signal.addEventListener('abort',abort,{once:true})
-  dialog.addEventListener('close',()=>{
+  let settled=false
+  const finish=decision=>{
+   if(settled)return
+   settled=true
    signal.removeEventListener('abort',abort)
+   dialog.oncancel=dialog.onclose=null
+   dialog.close()
    resolve(decision)
-  },{once:true})
-  body.append(button('拒绝',dismiss),button('仅允许这一次',()=>{decision='allow';dismiss()},'primary'))
+  }
+  const abort=()=>finish('deny')
+  dialog.oncancel=e=>{e.preventDefault();abort()}
+  dialog.onclose=()=>{if(!dialog.open)abort()}
+  el('allowTool').onclick=()=>finish('allow')
+  el('denyTool').onclick=abort
+  el('stopTool').onclick=()=>task?.abort()
+  if(signal.aborted)return abort()
+  signal.addEventListener('abort',abort,{once:true})
+  dialog.showModal()
  })
+}
+const childrenBySession=new Map()
+function currentSid(){return proj.coreSessions?.[proj.threadId]}
+function childStatus(){
+ const state=childrenBySession.get(currentSid())
+ const n=el('children')
+ n.hidden=!state
+ if(state)n.textContent='子代理 · '+state.active+' 运行 / '+state.ended+' 结束'
+}
+async function queryChildren(sid,show=false){
+ if(!sid)return
+ const data=await ios.subagents(sid)
+ const active=data.active||data.running||[],ended=data.ended||[]
+ const entries=group=>Array.isArray(group)?group:group.items||[]
+ const items=[...entries(active),...entries(ended)]
+ const count=group=>group.total??entries(group).length
+ if(items.length||count(active)||count(ended))childrenBySession.set(sid,{active:count(active),ended:count(ended)})
+ if(sid!==currentSid())return
+ childStatus()
+ if(show&&!el('permission').open){
+  const body=panel('子代理详情')
+  for(const row of items)body.append(element('h3',row.description||row.name||row.id||'子代理'),element('p',[row.status,row.summary].filter(Boolean).join(' · ')))
+  if(!items.length)body.append(element('p','等待子代理更新…'))
+  body.append(button('刷新',()=>queryChildren(sid,true)))
+ }
+}
+function coreTrace(feed,taskId){
+ const view=traceView(feed,taskId),steps=new Map(),reasoning=[]
+ let round=1,thought
+ function endThought(){
+  if(!thought)return
+  thought.ms=Date.now()-thought.started
+  view.reason(thought);reasoning.push(thought);thought=null
+ }
+ function event({type,payload:p={}},sid){
+  if(type==='model.streaming'&&p.kind==='reasoning_delta'){
+   thought??={round,text:'',started:Date.now()}
+   thought.text=(thought.text+p.delta).slice(-8000)
+   view.reason({...thought,count:thought.text.length},true)
+  }else if(type==='model.streaming'&&p.kind==='text_delta')endThought()
+  if(type.startsWith('tool.')||type==='model.streaming'&&p.kind==='tool_call'){
+   endThought()
+   const id=p.toolCallId||p.id
+   if(!id)return
+   const prev=steps.get(id),tool=p.toolName||prev?.tool||'工具'
+   const input=p.input||{},file=String(input.file_path||input.path||p.result?.display?.filePath||'').replace('/home/dsh/workspaces/'+proj.id+'/','').replace(/^\.\//,'')
+   const kind=p.kind||type.split('.')[1]
+   const state=p.result?.success===false||p.error||['failed','error'].includes(kind)?'error':
+    p.result||['completed','result','end'].includes(kind)?'ok':['scheduled','tool_call'].includes(kind)?'queued':'running'
+   const step={round:prev?.round||round,id,tool,label:tool,state,ms:p.duration,
+    targets:file?[{file,line:input.offset||1,label:file,exists:true}]:prev?.targets||[],
+    summary:file||input.command||input.description||prev?.summary||'',
+    error:state==='error'?String(p.error?.message||p.error||p.result?.content||'工具执行失败').slice(0,1200):''}
+   steps.set(id,step);view.step(step)
+   el('working').textContent=tool+' · '+stateNames[state]
+   if(tool==='Agent'&&state==='running'){
+    childrenBySession.set(sid,{active:1,ended:0});childStatus()
+   }
+   if(tool==='Agent')queryChildren(sid).catch(()=>{})
+  }
+  if(type.startsWith('subagent')){
+   queryChildren(sid).catch(()=>{})
+  }
+  if(type==='tool.updated'&&p.kind==='batch')round++
+  followOutput()
+ }
+ return {event,finish(){
+  endThought()
+  const details={taskId,trace:[...steps.values()],reasoning}
+  view.finish(details)
+  return details
+ }}
 }
 async function runCore(prompt,{profileId},confirmedHTTP){
  if(task||commandTask)return
  task=new AbortController()
  lock(true)
- const bubble=element('div','','msg assistant')
- el('working').textContent='ZCode 正在处理任务…'
- el('feed').append(element('div',prompt,'msg user'),bubble)
+ const bubble=element('div','','msg assistant'),feed=el('feed')
+ el('working').textContent='正在保存回合前快照…'
+ feed.querySelector(':scope > .actions')?.remove()
+ feed.append(element('div',prompt,'msg user'))
+ const trace=coreTrace(feed,uid())
+ feed.append(bubble)
  el('start').hidden=true
+ let timer
  try{
   await flush()
   activeThread()
-  checkpoint('ZCode · '+prompt.slice(0,32))
-  await persist()
-  const response=await ios.agent({project:proj,profileId,confirmedHTTP,prompt,signal:task.signal,
-   approve:approveTool,onText:text=>{bubble.append(document.createTextNode(text));followOutput()}})
+  await nativeCheckpoint('ZCode · '+prompt.slice(0,32))
+  el('working').textContent='ZCode 正在处理任务…'
+  const skill=db.skills.find(s=>s.id===proj.skill)?.body
+  const response=await ios.agent({project:proj,profileId,confirmedHTTP,prompt:skill?skill+'\n\n'+prompt:prompt,signal:task.signal,
+   approve:approveTool,onText:delta=>{bubble.append(document.createTextNode(delta));followOutput()},
+   onEvent:trace.event,onSession:sid=>{
+    childStatus()
+    timer=setInterval(()=>queryChildren(sid).catch(()=>{}),2000)
+   }})
   formatted(response,bubble)
-  proj.chat=[...proj.chat,{role:'user',content:prompt},{role:'assistant',content:response}].slice(-60)
+  proj.chat=[...proj.chat,{role:'user',content:prompt},{role:'assistant',content:response,...trace.finish()}].slice(-60)
   el('prompt').value=''
   proj.chatTime=proj.updated=Date.now()
  }catch(error){
+  trace.finish()
   bubble.textContent=task.signal.aborted?'已停止，已执行的写入会保留。':text(error)
  }finally{
+  clearInterval(timer)
+  queryChildren(currentSid()).catch(()=>{})
   task=null;lock(false);updateStatus();updateAgent();chatActions()
   await persist()
+  if(pendingJump){
+   const {file,line}=pendingJump
+   pendingJump=null;openPath(file,line)
+  }
  }
 }
 async function run(prompt,{address,model,key,profileId},confirmedHTTP){
@@ -732,10 +920,23 @@ async function run(prompt,{address,model,key,profileId},confirmedHTTP){
   await flush()
   const transport=window.PocketLabTransport
   const ask=ios?ios.model(taskId,profileId,confirmedHTTP,task.signal):typeof transport==='function'?transport:transport?.requestModel?.bind(transport)
-  const output=await agent({project:proj,onEvent:live.event,stream:!!ask,mode:proj.mode,skill:db.skills.find(s=>s.id===proj.skill)?.body,prompt,model,signal:task.signal,progress,
+  // Read-only Q&A can use non-web projects. Do not send lazy markers or
+  // binary assets, and never merge this limited context back into the project.
+  const questionOnly=ios&&proj.mode==='ask'
+  let context=proj
+  if(questionOnly){
+   let left=450000
+   const files=Object.create(null)
+   for(const [name,value] of Object.entries(proj.files)){
+    if(typeof value!=='string'||!left)continue
+    files[name]=value.slice(0,left);left-=files[name].length
+   }
+   context={...proj,files}
+  }
+  const output=await agent({project:context,onEvent:live.event,stream:!!ask,mode:proj.mode,skill:db.skills.find(s=>s.id===proj.skill)?.body,prompt,model,signal:task.signal,progress,
     ask:ask||((body)=>native('ask',{requestId,key,address,confirmedHTTP,body}))})
   task.signal.throwIfAborted()
-  let updated=JSON.stringify(output.files)!==JSON.stringify(proj.files)
+  let updated=!questionOnly&&JSON.stringify(output.files)!==JSON.stringify(proj.files)
   if(updated&&db.options.review){
    const approved=await reviewOutput(output)
    applyReview(output,approved,proj.files)
@@ -769,8 +970,8 @@ bind('add',newProject);bind('project',projects);bind('saveTop',()=>storeError?al
 bind('exportCurrent',()=>exportCopy('html','picker',defaultStem()))
 bind('publish',publish)
 bind('newfile',newFile);bind('explore',fileList);bind('play',()=>tab('preview'))
-bind('undo',()=>cm.undo());bind('redo',()=>cm.redo());bind('search',()=>cm.search())
-bind('history',()=>tab('versions'));bind('restart',preview)
+bind('undo',()=>cm?.undo());bind('redo',()=>cm?.redo());bind('search',()=>cm?.search())
+bind('history',()=>tab('versions'));bind('restart',()=>preview(lastPreview))
 bind('terminal',()=>{el('console').hidden=!el('console').hidden})
 bind('idea',()=>{el('prompt').value='制作一个可暂停的专注计时器，支持自定义时长和休息提醒。';el('prompt').focus()})
 bind('demo',async()=>{await create(project('星尘巡游 '+(db.projects.length+1),SAMPLE));tab('preview')})
@@ -794,8 +995,8 @@ async function boot(){
  const normalized=normalizeWorkspace(raw,fallback,!!ios)
  db=normalized.db;readOnlyReason=normalized.reason
  proj=db.projects.find(p=>p.id===db.active)
- if(!raw)await persist().catch(report)
  initUI()
+ if(!raw)await persist().catch(report)
  await prefs.load()
  lock(false);tab('desk')
  if(readOnlyReason){
@@ -805,7 +1006,7 @@ async function boot(){
 }
 // Shared by all five workspaces. The project holds files, active messages and archived threads.
 const names={dark:'深色',light:'浅色',auto:'跟随系统'}
-const modes={core:'ZCode Core',agent:'智能修改',ask:'仅问答',plan:'先规划'}
+const modes=ios?{core:'审批修改（ZCode Core）',plan:'只读规划（ZCode Plan）',agent:'轻量修改（网页工具循环）',ask:'仅问答'}:{agent:'智能修改',ask:'仅问答',plan:'先规划'}
 const defaults=[
  {title:'移动端设计',body:'Design for iPhone first. Polish hierarchy, layout, contrast, typographic scale, loading and error states. Support touch, landscape and accessible interactions.'},
  {title:'代码审查',body:'Review the code critically. Prioritize correctness, edge cases, and regression risk. Cite the affected files and propose concrete tests.'},
@@ -827,6 +1028,7 @@ document.addEventListener('click',e=>{
  if(db?.options?.buzz&&e.isTrusted&&e.target.closest('button'))native('haptic').catch(()=>{})
 },true)
 function sizeOf(s){
+ if(s?.binary||s?.lazy)return (s.size/1024).toFixed(1)+' KB · '+(s.binary?'只读':'按需读取')
  const n=new Blob([s]).size
  return n<1024?n+' B':(n/1024).toFixed(1)+' KB'
 }
@@ -848,22 +1050,32 @@ function openPath(file,line=1){
   toast('任务完成后打开');return
  }
  if(!Object.hasOwn(proj.files,file)){toast('当前项目中没有此文件。');return}
+ if(ios&&typeof proj.files[file]!=='string'){path=file;dismiss();tab('files');return}
  const n=Math.min(proj.files[file].split(/\r\n?|\n/).length,Math.max(1,Math.trunc(line)||1))
  path=file;dismiss();tab('files')
- cm.jump(n)
+ cm?.jump(n)
 }
 function dashboard(){
  el('heroName').textContent=proj.name
  const keys=Object.keys(proj.files)
  const entries=Array.from(new Set([...(proj.recent||[]),...keys])).filter(k=>Object.hasOwn(proj.files,k))
- el('meta').textContent=keys.length+' 个文件 · '+sizeOf(Object.values(proj.files).join(''))
+ el('meta').textContent=keys.length+' 个文件 · '+sizeOf(Object.values(proj.files).filter(s=>typeof s==='string').join(''))+(keys.some(k=>typeof proj.files[k]!=='string')?' 已加载':'')
+ if(ios){
+  const web=Object.hasOwn(proj.files,'index.html')
+  el('exportCurrent').textContent=web?'导出 HTML':'导出 ZIP'
+  el('exportCurrent').onclick=()=>exportCopy(web?'html':'zip','picker',defaultStem()).catch(report)
+ }
  el('branch').textContent=ios?'工作区 Git · 查看状态和提交':proj.repo?.HEAD?'main · 查看状态和提交':'初始化当前项目'
- el('recent').replaceChildren(...entries.slice(0,3).map(k=>compactEntry(k,proj.files[k].split('\n').length+' 行  ·  '+sizeOf(proj.files[k]),()=>openPath(k),iconFor(k))))
+ el('recent').replaceChildren(...entries.slice(0,3).map(k=>compactEntry(k,(typeof proj.files[k]==='string'?proj.files[k].split('\n').length+' 行  ·  ':'')+sizeOf(proj.files[k]),()=>openPath(k),iconFor(k))))
  el('library').hidden=db.projects.length<1
  el('apps').replaceChildren(...[...db.projects].sort((a,b)=>b.updated-a.updated).map(p=>{
-  const launch=button('',async()=>{if(p!==proj)await switchTo(p);tab('preview')},'launch')
-  const release=p.release?'发布 v'+p.release.version+' · '+(!p.files?'未加载':p.release.digest===fingerprint(p.files)?'已同步':'有改动'):'未发布'
-  launch.append(element('span',Array.from(p.name)[0]),element('em','开发版'),element('b',p.name),element('small',release))
+  const launch=button('',async()=>{
+   if(ios&&p.miniappId)return tab('preview',{miniappId:p.miniappId})
+   if(p!==proj)await switchTo(p)
+   tab(ios&&!Object.hasOwn(p.files,'index.html')?'files':'preview')
+  },'launch')
+  const release=ios?(p.miniappId?'已发布 · '+pretty(p.miniappPublished):'开发中'):p.release?'发布 v'+p.release.version+' · '+(!p.files?'未加载':p.release.digest===fingerprint(p.files)?'已同步':'有改动'):'未发布'
+  launch.append(element('span',Array.from(p.name)[0]),element('em',ios&&p.miniappId?'发布版':'开发版'),element('b',p.name),element('small',release))
   return launch
  }))
  const tasks=allThreads().filter(t=>t.chat.length).sort((a,b)=>b.time-a.time)
@@ -878,7 +1090,7 @@ function globalSearch(){
   hits.replaceChildren()
   for(const [name,content] of Object.entries(proj.files)){
    if(name.toLowerCase().includes(q))hits.append(item(name,'打开文件',()=>openPath(name)))
-   if(q)for(const [i,line] of content.split('\n').entries()){
+   if(q&&typeof content==='string')for(const [i,line] of content.split('\n').entries()){
     const pos=line.toLowerCase().indexOf(q)
     if(pos>=0)hits.append(item(name+' · 第 '+(i+1)+' 行',line.slice(Math.max(0,pos-22),pos+60),()=>openPath(name,i+1)))
     if(hits.children.length>=80)return
@@ -919,16 +1131,26 @@ function threads(){
  }),'warn'))
 }
 function updateAgent(){
+ if(ios)childStatus()
  el('threadTitle').textContent=threadName(activeThread())
  el('mode').querySelector('span').textContent=modes[proj.mode]||modes.agent
  el('skillPick').querySelector('span').textContent=db.skills.find(s=>s.id===proj.skill)?.title||'技能'
 }
-function skills(selectOnly=false){
+async function skills(selectOnly=false){
  const body=panel('技能库'),list=element('div','','list')
  const select=id=>{proj.skill=id;changed();dismiss();updateAgent();if(active==='mine')mine()}
  list.append(item('不使用技能','仅按当前任务和会话处理',()=>select(null),!proj.skill))
  for(const s of db.skills)list.append(item(s.title,s.body.slice(0,80),()=>selectOnly?select(s.id):editSkill(s),s.id===proj.skill))
  body.append(element('p','技能是可复用的指令，会随下一次任务发送给模型。'),list,button('新建技能',()=>editSkill(),'primary'))
+ if(ios){
+  const official=element('div','','list')
+  body.append(element('h3','ZCode · 官方与工作区技能'),official)
+  const found=await ios.skills(proj.id)
+  for(const skill of found.skills)official.append(item(skill.name,skill.description||skill.source||'ZCode',()=>{
+   dismiss();if(proj.mode!=='plan'){proj.mode='core';changed()}tab('chat');el('prompt').value='请使用 Skill 工具调用 '+skill.name+'，'+el('prompt').value
+  }))
+  if(!found.skills.length)official.append(element('p','当前项目未发现 ZCode 技能。'))
+ }
 }
 function editSkill(current){
  const body=panel(current?'编辑技能':'新建技能'),name=element('input'),rules=element('textarea')
@@ -988,7 +1210,7 @@ function reviewOutput(output){
  })
 }
 function mine(){
- el('summary').textContent=db.projects.length+' 个项目 · '+sizeOf(JSON.stringify(db))
+ el('summary').textContent=db.projects.length+' 个项目 · '+(ios?'本机工作区':sizeOf(JSON.stringify(db)))
  el('currentModel').textContent=profile?(profile.name||new URL(profile.address).host)+' · '+profile.model:'尚未配置'
  el('skillCount').textContent=db.skills.length+' 个可用技能'
  el('themeName').textContent=names[db.options.theme]
@@ -1022,7 +1244,7 @@ function providers(){
 }
 function setMode(){
  const body=panel('智能体模式'),list=element('div','','list')
- for(const [key,desc] of [...(ios?[['core','本机 ZCode 引擎 · 逐项审批工具请求']]:[]),['agent','允许调用工具，写入前可审阅'],['ask','只回答问题，不修改文件'],['plan','拆解步骤和验收标准，不修改文件']]){
+ for(const [key,desc] of [...(ios?[['core','可阅读分析，每次 Write、Edit、Bash 都需你允许后才执行'],['plan','只读分析与方案，不修改项目文件']]:[['plan','拆解步骤和验收标准，不修改文件']]),['agent','网页项目 · 允许调用工具，写入前可审阅'],['ask','只回答问题，不修改文件']]){
   list.append(item(modes[key],desc,()=>{proj.mode=key;changed();dismiss();updateAgent()},key===(proj.mode||'agent')))
  }
  body.append(list)
@@ -1043,6 +1265,10 @@ function getTerm(){
 }
 function showTerm(){
  const term=getTerm()
+ if(ios){
+  el('devPreview').hidden=!term.port
+  if(term.port)el('devPreview').textContent='预览 127.0.0.1:'+term.port
+ }
  const out=el('termOut')
  out.replaceChildren(element('div','PocketLab  /  本机终端','commandLine'),element('div',ios?'项目目录 /home/dsh/workspaces/'+proj.id:'项目目录 /work  ·  输入 help 查看命令\n','dim'))
  for(const [value,cls] of term.lines)out.append(element('div',value,cls))
@@ -1050,12 +1276,162 @@ function showTerm(){
  el('shellBranch').textContent=proj.repo?.HEAD?'main':'本地 Git'
  el('cmd').placeholder='在 '+term.cwd+' 执行命令'
 }
-const helpText='本机 Bash 兼容环境 · 仅挂载当前项目\nls / tree / cat / pwd / cd / grep / sed / awk / jq / wc\n可使用管道、重定向及常用文本命令。\n\ngit init · git status · git add .\ngit commit -m "说明" · git log · git diff [--cached]\n\n项目内写入会创建可恢复版本。只保留 /work 内支持的文本文件，不保留空目录或环境变量。每次运行最长 12 秒。无网络、系统 Shell、Node 或 Python。'
+const helpText=ios?'Node 24.24.0 · pnpm · just-bash 管道与重定向 · 静态 libgit2\n运行 node server.js 后，点击受管本地服务的回环端口预览。最多 6 并发，取消宽限 500 ms。命令直接修改工作区。HTTPS 凭据请用 Git 菜单单次输入。':'本机 Bash 兼容环境 · 仅挂载当前项目\nls / tree / cat / pwd / cd / grep / sed / awk / jq / wc\n可使用管道、重定向及常用文本命令。\n\ngit init · git status · git add .\ngit commit -m "说明" · git log · git diff [--cached]\n\n项目内写入会创建可恢复版本。只保留 /work 内支持的文本文件，不保留空目录或环境变量。每次运行最长 12 秒。无网络、系统 Shell、Node 或 Python。'
+function entryField(label,type='text'){
+ const field=element('input')
+ field.type=type;field.placeholder=label;field.setAttribute('aria-label',label)
+ field.autocomplete='off';field.autocapitalize='off';field.spellcheck=false
+ return field
+}
+function serverForm(){
+ const body=panel('添加 MCP 服务器'),name=entryField('服务器名称'),type=element('select'),value=entryField('HTTPS 地址或项目内 server.cjs')
+ for(const key of ['http','sse','stdio'])type.append(new Option(key,key))
+ type.setAttribute('aria-label','传输方式')
+ body.append(name,type,value,element('p','仅连接可信服务。stdio 运行项目内 Node.js 代码。地址会保存在项目偏好中，请勿包含密钥。'),button('保存服务器',async()=>{
+  const key=name.value.trim(),raw=value.value.trim()
+  if(!/^[\w.-]+$/.test(key)||['.','..','__proto__','prototype','constructor','browser-use','computer-use','ios-simulator','android-emulator','node_repl'].includes(key)||Object.hasOwn(proj.servers,key))throw Error('服务器名称无效或重复。')
+  let config
+  if(type.value==='stdio'){
+   if(!/\.[cm]?js$/.test(raw)||raw.startsWith('-')||!Object.hasOwn(proj.files,raw))throw Error('请选择项目内已有的 JS 文件。')
+   config={type:'stdio',command:'node',args:[ios.filePath(raw)]}
+  }else{
+   const url=new URL(raw)
+   if(!/^https?:$/.test(url.protocol)||url.username||url.password||url.search||url.hash)throw Error('请使用不含凭据和查询参数的 HTTP(S) 地址。')
+   config={type:type.value,url:url.href}
+  }
+  proj.servers[key]=config
+  await persist();await serversPanel()
+ },'primary'))
+}
+async function serversPanel(){
+ const body=panel('MCP 服务器'),sid=currentSid(),list=element('div','','stack')
+ body.append(element('p','项目独立配置，新增或删除后下次会话自动应用。'),list,button('添加服务器',serverForm,'primary'),button('刷新状态',serversPanel))
+ let status={}
+ if(sid)try{status=(await ios.mcp({sid})).servers}catch{list.append(element('p','会话未打开，下次发送任务时恢复。'))}
+ for(const [name,config] of Object.entries(proj.servers)){
+  const state=status?.[name]?.status||status?.[name]||'待载入'
+  const row=element('div','','row')
+  row.append(element('b',name+' · '+state))
+  if(sid){
+   const connected=state==='connected'
+   row.append(button(connected?'断开':'连接',async()=>{
+    await ios.mcp({sid,name,action:connected?'disconnect':'connect'})
+    await serversPanel()
+   }))
+  }
+  row.append(button('删除',async()=>{
+   if(state==='connected')await ios.mcp({sid,name,action:'disconnect'})
+   delete proj.servers[name]
+   await persist();await serversPanel()
+  },'warn'))
+  list.append(row,element('small',config.type+' · '+(config.url||config.args[0])))
+ }
+}
+async function manageApps(){
+ const body=panel('我的应用 · MiniApps'),list=element('div','','stack')
+ body.append(button('发布当前项目',publish,'primary'),list)
+ const {miniapps}=await ios.miniapps.list()
+ if(!miniapps.length)list.append(element('p','还没有发布的应用。'))
+ for(const app of miniapps){
+  const {id,projectId,name,entry}=app
+  const owner=db.projects.find(p=>p.id===projectId)
+  const save=format=>ios.saveCopy({projectId,miniappId:id,entry,stem:name,format})
+  const actions=element('div','','actions wrap')
+  actions.append(button('打开',async()=>{
+   await ios.miniapps.get(id);dismiss();tab('preview',{miniappId:id})
+  },'primary'),button('发布新版本',()=>confirmPanel('发布新版本？','从「'+(owner?.name||projectId)+'」冻结当前文件。',async()=>{
+   await flush()
+   const fresh=await ios.publish({id:projectId},name,id,entry)
+   if(owner){
+    Object.assign(owner,{miniappId:id,miniappTitle:name,miniappPublished:fresh.publishedAt})
+    if(!owner.files)owner.files=await ios.readFiles(projectId)
+    await persist()
+   }
+   dashboard();await manageApps()
+  })),button('导出 HTML',()=>save('html')),button('导出 ZIP',()=>save('zip')),
+  button('删除',()=>confirmPanel('删除 '+name+'？','发布版本与应用数据将被删除，开发项目保留。',async()=>{
+   await ios.miniapps.delete(id)
+   if(owner?.miniappId===id){
+    Object.assign(owner,{miniappId:null,miniappTitle:null,miniappPublished:null,release:null})
+    if(!owner.files)owner.files=await ios.readFiles(projectId)
+    await persist()
+   }
+   dashboard();await manageApps()
+  }),'warn'))
+  list.append(element('h3',name),element('small',(owner?.name||projectId)+' · '+pretty(app.publishedAt)),actions)
+ }
+}
+async function nativeGit(args,credentials){
+ const project=proj
+ const body=panel('Git · '+args[0]),output=element('pre','正在执行…')
+ body.append(output)
+ await flush()
+ try{
+  const result=await ios.gitRun(project.id,args,'',credentials)
+  output.textContent=[result.stdout,result.stderr].filter(Boolean).join('\n')||'退出码 '+result.exitCode
+ }finally{
+  if(['init','checkout','pull','clone'].includes(args[0])){
+   project.files=await ios.readFiles(project.id)
+   if(project===proj){updateStatus();if(active==='desk')dashboard();if(active==='files')openCode()}
+  }
+ }
+ body.append(button('返回 Git',gitMenu))
+}
+function remoteURL(value){
+ const url=new URL(value)
+ if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||/[\\\s]/.test(value))throw Error('请输入不含凭据和查询参数的 HTTPS 仓库地址。')
+ return url
+}
+async function gitRemote(op){
+ const dialog=el('gitCredentials'),address=el('gitURL'),user=el('gitUser'),password=el('gitPassword'),branch=el('gitBranch')
+ const clear=()=>{for(const field of [address,user,password,branch])field.value=''}
+ const close=()=>{clear();dialog.close()}
+ clear()
+ if(op!=='clone'){
+  try{
+   const result=await ios.gitRun(proj.id,['remote','get-url',...(op==='push'?['--push']:[]),'origin'])
+   if(!result.exitCode)address.value=remoteURL(result.stdout.trim()).href
+  }catch{/* A new repository may have no origin. */}
+ }
+ const origin=address.value
+ branch.hidden=!['push','pull'].includes(op)
+ el('gitAction').textContent='git '+op+' · 单次 HTTPS 凭据'
+ el('gitError').textContent=''
+ dialog.onclose=clear
+ dialog.oncancel=clear
+ el('gitCancel').onclick=close
+ el('gitSubmit').onclick=()=>{
+  try{
+   const url=remoteURL(address.value.trim())
+   const ref=branch.value.trim()
+   if(!branch.hidden&&ref&&(ref.startsWith('-')||!/^[-\w./]+$/.test(ref)))throw Error('请填写分支名称。')
+   if(!!password.value!==!!user.value.trim())throw Error('请同时填写用户名与密码，或均留空。')
+   const credentials=password.value?{username:user.value.trim(),password:password.value,origin:url.origin}:undefined
+   const args=[op,url.href===origin?'origin':url.href,...(branch.hidden||!ref?[]:[ref])]
+   close()
+   nativeGit(args,credentials).catch(report)
+  }catch(e){clear();el('gitError').textContent=text(e)}
+ }
+ dismiss();dialog.showModal()
+}
+function gitActions(){
+ const body=panel('原生 Git · libgit2'),stack=element('div','','stack')
+ for(const cmd of ['init','status','diff','add .','diff --cached','log --oneline','branch'])
+  stack.append(button(cmd,()=>nativeGit(cmd.split(' '))))
+ stack.append(button('commit · 提交暂存',()=>askName('提交说明','',msg=>nativeGit(['commit','-m',msg]))))
+ for(const [cmd,label] of [['branch','新建分支'],['checkout','切换分支']])stack.append(button(label,()=>askName(label,'',ref=>{
+  if(ref.startsWith('-'))throw Error('无效的分支名。')
+  return nativeGit([cmd,ref])
+ })))
+ const remotes=element('div','','actions wrap')
+ for(const op of ['fetch','pull','push','clone'])remotes.append(button(op,()=>gitRemote(op)))
+ body.append(remotes,stack)
+}
 function gitMenu(){
+ if(ios)return gitActions()
  const body=panel('本地 Git'),stack=element('div','','stack')
  const issue=cmd=>{dismiss();tab('shell');return runCommand(cmd)}
- if(ios)stack.append(button('初始化仓库',()=>issue('git init'),'primary'))
- if(ios||proj.repo?.HEAD){
+ if(proj.repo?.HEAD){
   for(const [name,cmd] of [['查看状态','git status'],['查看改动','git diff'],['暂存全部','git add .'],['暂存差异','git diff --cached'],['提交记录','git log --oneline']])
    stack.append(button(name,()=>issue(cmd)))
   stack.append(button('提交已暂存文件',()=>askName('提交说明','',msg=>issue("git commit -m '"+msg.replaceAll("'","'\\''")+"'")),'primary'))
@@ -1071,11 +1447,11 @@ async function runCommand(cmd){
  el('cmd').value=''
  if(cmd==='clear'){term.lines=[];showTerm();return}
  term.lines.push([term.cwd+'  ❯ '+cmd,'commandLine'])
- if(cmd==='help'){term.lines.push([ios?'本机工作区 · ShellPool · Node 24 · Git。命令直接修改工作区。':helpText]);showTerm();return}
+ if(cmd==='help'){term.lines.push([helpText]);showTerm();return}
  showTerm()
  commandTask=new AbortController()
  let warning
- const disabled=Array.from(document.querySelectorAll('header button,#tabs button,#shell button:not(#abortCmd),#cmd'))
+ const disabled=Array.from(document.querySelectorAll('header button,#tabs button,#shell button:not(#abortCmd):not(#devPreview),#cmd'))
  disabled.forEach(n=>n.disabled=true)
  el('abortCmd').hidden=false;el('execCmd').hidden=true
  try{
@@ -1110,8 +1486,9 @@ async function runCommand(cmd){
  }
  finally{
   term.lines=term.lines.slice(-80)
+  if(ios&&active==='preview')ios.close()
   commandTask=null;disabled.forEach(n=>n.disabled=false)
-  el('abortCmd').hidden=true;el('execCmd').hidden=false;showTerm()
+  el('abortCmd').hidden=true;el('execCmd').hidden=false;showTerm();if(ios&&active==='preview')tab('shell')
  }
 }
 function setupUI(){
@@ -1155,9 +1532,18 @@ function setupUI(){
   b.onclick=()=>cm?.key(b.textContent)
  }
  for(const id of ['allProject','heroName','manageApps'])bind(id,projects)
+ if(ios){
+  el('newBtn').lastChild.textContent='启动模板'
+  el('upload').accept='.html,.js,.jsx,.mjs,.cjs,.ts,.tsx,.css,.json,.md,.txt,.zip'
+  el('review').querySelector('span').textContent='轻量修改前审阅更改'
+  for(const id of ['mcpMine','mcpChat']){el(id).hidden=false;bind(id,serversPanel)}
+  bind('children',()=>queryChildren(currentSid(),true))
+  bind('devPreview',()=>tab('preview',{devPort:getTerm().port}))
+  bind('manageApps',manageApps)
+ }
  bind('global',globalSearch);bind('newBtn',newProject)
  bind('quickChat',()=>tab('chat'));bind('quickPreview',()=>tab('preview'))
- bind('allFiles',()=>tab('files'));bind('backEdit',()=>tab('files'))
+ bind('allFiles',()=>tab('files'));bind('backEdit',()=>tab(lastPreview?.devPort?'shell':'files'))
  bind('editAI',()=>{tab('chat');el('prompt').value='请检查 '+path+'，';el('prompt').focus()})
  bind('threads',threads);bind('openThreads',threads);bind('newThread',()=>chooseThread(null))
  bind('mode',setMode);bind('skills',()=>skills());bind('skillPick',()=>skills(true))
@@ -1166,11 +1552,15 @@ function setupUI(){
  bind('appearance',appearance)
  for(const k of ['buzz','review'])bind(k,()=>{db.options[k]=!db.options[k];changed();mine()})
  bind('about',()=>{
-  const body=panel('PocketLab · 0.4.0')
+  const body=panel('PocketLab · 1.0.0')
+  if(ios){
+   for(const line of ['官方 zai-org/ZCode v4.2.0 Core。审批修改需逐次批准，规划模式只读。','Swift Keychain 通过 profileId 隔离模型凭据。任务与工具读取的内容可能发给模型或 MCP 服务。HTTP 为明文，请仅使用可信服务。','DshRoot 虚拟根 · Node 24.24.0 · just-bash · 静态 libgit2。运行本机脚本前请检查源码。','独立隔离预览，MiniApps 不含桌面小组件。项目与对话保存在本机，卸载前请导出。零遥测。'])body.append(element('p',line))
+   return
+  }
   for(const line of ['所有项目和对话保存在此设备。卸载前请导出项目。','请求模型会发送当前项目文件、最近六条对话和选中技能。HTTP 会明文传输密钥和内容。仅使用可信网关。','终端使用 just-bash、isomorphic-git。只保留项目文本和本地 Git 对象。命令历史仅当前启动有效。','预览运行本地 HTML、CSS 和普通 JS。请勿运行不可信项目。每个项目最多 48 个文件。','使用 ZCode 回合及补丁模块、CodeMirror 和 Lucide。许可说明随包提供。'])body.append(element('p',line))
  })
  for(const [id,txt] of [['explain','概述这个项目的结构和运行方式。'],['mobile','为当前项目优化触屏操作，适配手机竖屏和横屏。'],['checkCode','审查当前项目，列出风险和可以复现的测试步骤。']])
- bind(id,()=>{proj.mode=id==='mobile'?'agent':'ask';updateAgent();el('prompt').value=txt;el('prompt').focus()})
+ bind(id,()=>{proj.mode=ios?(id==='mobile'?'core':'plan'):(id==='mobile'?'agent':'ask');updateAgent();el('prompt').value=txt;el('prompt').focus()})
  for(const id of ['gitBtn','gitVersions','shellGit'])bind(id,gitMenu)
  el('cmdForm').onsubmit=e=>{e.preventDefault();runCommand(el('cmd').value)}
  for(const b of document.querySelectorAll('#cmdStrip button'))b.onclick=()=>runCommand(b.textContent)

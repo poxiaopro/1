@@ -307,11 +307,16 @@ final class EngineControlClient: Sendable {
         return try checked(response).statusCode == 204
     }
     func closePreview(_ id: String) async throws -> JSON { try await json("DELETE", previews + component(id)) }
+    func history(_ id: String, snapshotId: String, restore: Bool) async throws -> JSON {
+        let action = restore ? "restore" : "diff"
+        return try await json("POST", workspace(id) + "/snapshots/" + action, ["snapshotId":.string(snapshotId)])
+    }
     func snapshot(_ id: String) async throws -> JSON { try await json("POST", workspace(id) + "/snapshots") }
-    func export(projectId: String, entry: String?, snapshotId: String?, format: ExportedFile.Format) async throws -> URL {
+    func export(projectId: String, entry: String?, snapshotId: String?, miniappId: String? = nil, format: ExportedFile.Format) async throws -> URL {
         var values: [String:JSON] = ["projectId":.string(projectId),"format":.string(format.rawValue)]
         values["entry"] = entry.map(JSON.string)
         values["snapshotId"] = snapshotId.map(JSON.string)
+        values["miniappId"] = miniappId.map(JSON.string)
         return try await json("POST", "/v1/exports", .object(values)).decode(ExportedFile.self).localURL()
     }
 

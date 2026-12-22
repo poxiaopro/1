@@ -97,7 +97,8 @@ jobs:
           git diff --exit-code -- engine/zcode/zcode-core.cjs
       - name: Test engine, native Git and five-tab UI
         run: |
-          (cd engine && npm ci --ignore-scripts --no-audit --no-fund && node --test test/*.test.mjs)
+          (cd engine && npm ci --ignore-scripts --no-audit --no-fund)
+          node --test engine/test/*.test.mjs
           npm test
           (cd Device && node test-shell.mjs)
           cat App/Workspace.swift Tests/Storage.swift > "$RUNNER_TEMP/verify.swift"

@@ -61,7 +61,7 @@ final class StudioBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocumentP
         case "saveCopy":
             guard let format = ExportedFile.Format(rawValue:try input.required("format")) else { throw LabError.invalid }
             let file = try await client.export(projectId:input.required("projectId"),entry:input["entry"].string,
-                                               snapshotId:input["snapshotId"].string,format:format)
+                                               snapshotId:input["snapshotId"].string,miniappId:input["miniappId"].string,format:format)
             return try await present(file, stem:input["stem"].string)
         default: throw LabError.invalid
         }

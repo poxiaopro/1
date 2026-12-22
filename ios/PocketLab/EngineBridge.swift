@@ -103,6 +103,8 @@ final class EngineBridge: NSObject, WKScriptMessageHandlerWithReply {
             guard let raw = input["action"].string else { return try await c.mcp(sid()) }
             guard let action = EngineControlClient.Connection(rawValue: raw) else { throw LabError.invalid }
             return try await c.mcp(sid(), name: input.required("name"), action: action)
+        case "snapshots.diff", "snapshots.restore":
+            return try await c.history(project(), snapshotId: input.required("snapshotId"), restore: op == "snapshots.restore")
         case "snapshots.create": return try await c.snapshot(project())
         case "miniapps.list": return try await c.miniapps()
         case "miniapps.get": return try await .encode(c.miniapp(app()))

@@ -85,10 +85,10 @@ async function commitSettings(resume){
  if(ios){
   el('save').disabled=true
   try{
+   el('key').value=''
    await native('storeProfile',{action:'save',name:el('nickname').value.trim()||model,address,model,keep,
     ...(editing?{profileId:editing.profileId}:{}),...(key?{key}:{})})
    await load()
-   el('key').value=''
    el('settings').close()
    toast(keep?'模型设置已存入本机钥匙串':'设置仅在本次打开期间有效')
    if(resume)begin(false)
