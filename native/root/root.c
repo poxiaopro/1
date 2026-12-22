@@ -386,7 +386,9 @@ static int checkedOpen(int directory, const char *path, int flags, int mode) {
   }
   strcpy(check, actual);
   if (toVirtual(check)) return -1;
-  return real_openat(directory, actual, flags | O_NOFOLLOW_ANY, mode);
+  // Darwin rejects O_NOFOLLOW | O_NOFOLLOW_ANY with EINVAL (SQLite passes O_NOFOLLOW).
+  // O_NOFOLLOW_ANY already rejects symlinks at every component including the leaf.
+  return real_openat(directory, actual, (flags & ~O_NOFOLLOW) | O_NOFOLLOW_ANY, mode);
 }
 
 int dsh_openat(int directory, const char *path, int flags, ...) EXPORT("openat");

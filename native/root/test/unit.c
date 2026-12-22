@@ -239,6 +239,18 @@ int main(int argc, char **argv) {
   CHECK(strstr(temporary, "XXXXXX") == NULL && stat(temporary, &status) == 0);
 
   // Everything else that takes a path.
+  // SQLite opens databases with O_NOFOLLOW; Darwin rejects O_NOFOLLOW | O_NOFOLLOW_ANY with EINVAL.
+  int nofollow = open("/home/dsh/nofollow.db", O_RDWR | O_CREAT | O_NOFOLLOW, 0644);
+  CHECK(nofollow >= 0); if (nofollow >= 0) close(nofollow);
+  nofollow = open("/home/dsh/nofollow.db", O_RDWR | O_NOFOLLOW, 0);
+  CHECK(nofollow >= 0); if (nofollow >= 0) close(nofollow);
+  CHECK(unlink("/home/dsh/nofollow.db") == 0);
+  nofollow = openat(AT_FDCWD, "/home/dsh/nofollow-at.db", O_RDWR | O_CREAT | O_NOFOLLOW, 0644);
+  CHECK(nofollow >= 0); if (nofollow >= 0) close(nofollow);
+  CHECK(unlink("/home/dsh/nofollow-at.db") == 0);
+  CHECK(open("/home/dsh/a/plain", O_RDONLY | O_NOFOLLOW, 0) == -1 && errno == ELOOP);
+  int symfd = open("/home/dsh/a/plain", O_RDONLY | O_SYMLINK, 0);
+  CHECK(symfd >= 0); if (symfd >= 0) close(symfd);
   CHECK(link("/home/dsh/a/f", "/home/dsh/hard") == 0);
   CHECK(rename("/home/dsh/hard", "/home/dsh/moved") == 0);
   CHECK(chmod("/home/dsh/moved", 0600) == 0);

@@ -135,7 +135,7 @@ export async function supervise({
       try { worker.postMessage({ type: 'health', id: requestID }) }
       catch { pending.delete(requestID); res.writeHead(503).end() }
     }
-    let reason, deadline
+    let reason, deadline, hadError = false
     const stopObserving = observeHeap(worker, () => stop('heap'), { rssLimit })
     function stop(why) {
       if (reason) return
@@ -150,7 +150,11 @@ export async function supervise({
     current = { forward, stop, health, ready: false, exited: new Promise(resolve => worker.once('exit', resolve)) }
     worker.on('message', message => {
       if (reason) return
-      if (message?.type === 'stage') { recordDiag('boot:' + message.stage); return }
+      if (message?.type === 'stage') {
+        if (String(message.stage).startsWith('throw:')) hadError = true
+        recordDiag('boot:' + message.stage)
+        return
+      }
       if (message?.type === 'ready') { current.ready = true; recordDiag('worker:ready:' + id); return }
       if (message?.type !== 'health') return
       const res = pending.get(message.id)
@@ -164,11 +168,12 @@ export async function supervise({
       }))
     })
     worker.on('error', error => {
+      hadError = true
       recordDiag('worker:error:' + (error.code ?? error.name) + ':' + (error.message ?? error))
       console.error('Engine worker failed', error.code ?? error.name)
     })
     worker.once('exit', code => {
-      if (!current?.ready && !reason) recordDiag('worker:exit:code=' + code)
+      if (!current?.ready && !reason && !hadError) recordDiag('worker:exit:code=' + code)
       clearTimeout(deadline)
       stopObserving()
       unavailable()
