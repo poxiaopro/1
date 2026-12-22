@@ -76,7 +76,7 @@ export class ShellPool {
   exec(writable, script, options = {}) {
     if (this.closing) return Promise.resolve(ABORTED);
     writable = normalizeWritable(writable);
-    const { signal, ...rest } = options;
+    const { signal, onOutput, onStatement, onListener, ...rest } = options;
     if (this.waiting.length >= 32) return Promise.reject(Object.assign(Error('Shell queue full'), { status:429 }));
     if (writable) {
       try { rest.cwd = scoped(writable, rest.cwd ?? writable[0]); }
@@ -86,7 +86,7 @@ export class ShellPool {
     const job = {
       id: this.nextRun++,
       script,
-      options: rest,
+      options: rest, onOutput, onStatement, onListener,
       writable,
       calls: new Map(),
       hosted: [],
@@ -139,7 +139,7 @@ export class ShellPool {
     job.worker = worker;
     job.started = performance.now();
     worker.ref();
-    worker.postMessage({ run: { id: job.id, script: job.script, options: job.options, writable: job.writable } });
+    worker.postMessage({ run: { id: job.id, script: job.script, stream: !!job.onStatement, options: job.options, writable: job.writable } });
   }
 
   receive(worker, message) {
@@ -150,7 +150,11 @@ export class ShellPool {
     }
     const job = worker.job;
     if (!job) return;
-    if (message?.host) void this.host(worker, job, message.host);
+    if (message?.output?.id === job.id) {
+      const {stdout,stderr} = message.output;
+      if (stdout) job.onStatement?.('stdout',stdout);
+      if (stderr) job.onStatement?.('stderr',stderr);
+    } else if (message?.host) void this.host(worker, job, message.host);
     else if (message?.hostAbort !== undefined) job.calls.get(message.hostAbort)?.abort();
     else if (message?.done?.id === job.id) {
       worker.heapMB = message.done.heapMB;
@@ -174,7 +178,7 @@ export class ShellPool {
       const ctx = createCommandContext({
         fs: this.fsView(job.writable), cwd, env: new Map(Object.entries(env ?? {})), exportedEnv, stdin, signal: abort.signal,
       });
-      const result = await command.execute(args, ctx);
+      const result = await command.execute(args, { ...ctx, onOutput: job.onOutput, onListener: job.onListener });
       reply = { hostResult: { call, result } };
     } catch (error) {
       reply = { hostError: { call, message: error?.message ?? String(error) } };

@@ -54,7 +54,7 @@ export class PocketLabZCodeHost {
     core.setIosHome(home)
     const host = new PocketLabZCodeHost()
     const data = path.join(home, '.pocketlab')
-    const env = { ...shellEnv(home), ZCODE_STORAGE_DIR: path.join(home, '.zcode'), ZCODE_DATA_BASE_DIR: home,
+    const env = { ...shellEnv(home), ZCODE_STORAGE_DIR: path.join(home, '.zcode'), ZCODE_DATA_BASE_DIR: path.join(home, '.zcode'),
       ZCODE_MODEL_TELEMETRY_ENABLED: 'false', ...new IosCredentialAdapter(credentialFile).environment() }
     const dbPath = path.join(data, 'sessions.sqlite')
     const store = await core.SqliteSessionStore.open({ dbPath })

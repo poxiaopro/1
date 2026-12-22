@@ -20,6 +20,8 @@ check_layout() {
   test "$(plutil -extract CFBundleIdentifier raw "$dir/Frameworks/NodeMobile.framework/Info.plist")" = dev.pocketlab.runtime.nodemobile
   test "$(plutil -extract CFBundleIdentifier raw "$dir/Frameworks/DshRoot.framework/Info.plist")" = dev.pocketlab.runtime.dshroot
   test -s "$dir/WebUI/studio.html"
+  test -s "$dir/Runtime/miniapp-sucrase.js"
+  test -s "$dir/SDK/miniapp-sdk.js"
   test -s "$dir/nodejs-project/main.mjs"
   test -s "$dir/nodejs-project/boot.mjs"
   test -s "$dir/nodejs-project/node_modules/iconv-lite/package.json"

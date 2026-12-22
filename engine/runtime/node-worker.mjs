@@ -2,7 +2,7 @@
 import { Duplex, PassThrough, Writable } from 'node:stream';
 import { scoped } from '../api/policy.mjs';
 import { limitedWorker } from './worker-budget.mjs';
-import { BroadcastChannel } from 'node:worker_threads';
+import { BroadcastChannel, MessageChannel } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -251,7 +251,7 @@ export function readToEnd(stream) {
  * @param {object} spec - what parseNodeArgv returns, and { cwd, env, stdin: boolean, ipc: boolean, control: boolean }
  * @returns {{ worker: Worker, stdin?: import('node:stream').Writable, stdout, stderr, control?: import('node:stream').Duplex, exited: Promise<number>, signal: string | null }}
  */
-export function startNodeWorker({ writable, script, code, print, check, refused: usage, args = [], flags = [], cwd, env, stdin = false, ipc = false, control = false }) {
+export function startNodeWorker({ onListener, writable, script, code, print, check, refused: usage, args = [], flags = [], cwd, env, stdin = false, ipc = false, control = false }) {
   scoped(writable, cwd);
   let cliRoot;
   if (writable && script) {
@@ -269,8 +269,10 @@ export function startNodeWorker({ writable, script, code, print, check, refused:
   const token = randomUUID();
   workerEnv.DSH_IOS_PROCESS = token;
   let signal = null;
+  const registry = onListener && new MessageChannel();
   const start = (execArgv) => limitedWorker(MAIN, {
-    workerData: { writable, cliRoot, script, code, print, check, inputType: options.inputType, cwd, ipc, stdin, control, preload: options.preload, refused: refused !== undefined },
+    transferList: registry ? [registry.port2] : [],
+    workerData: { registry: registry?.port2, writable, cliRoot, script, code, print, check, inputType: options.inputType, cwd, ipc, stdin, control, preload: options.preload, refused: refused !== undefined },
     // process.argv is [execPath, <worker entry>, ...argv]; worker-main puts the script at [1], or nothing for `-e`.
     argv: args,
     env: workerEnv,
@@ -332,5 +334,18 @@ export function startNodeWorker({ writable, script, code, print, check, refused:
     final(callback) { try { worker.postMessage({ stdinEnd: true }); } catch {} callback(); },
   }) : undefined;
   const pipe = control ? controlPipe(worker) : undefined;
+  if (registry) {
+    // The private port is removed before the project entry or any preloads run.
+    const live = new Set();
+    registry.port1.on('message', ({ port, listening }) => {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+      if (listening) live.add(port); else live.delete(port);
+      onListener(port, listening);
+    });
+    worker.once('exit', () => {
+      registry.port1.close();
+      for (const port of live) onListener(port, false);
+    });
+  }
   return { worker, stdin: input, stdout: worker.stdout, stderr, control: pipe, exited, get signal() { return signal; } };
 }

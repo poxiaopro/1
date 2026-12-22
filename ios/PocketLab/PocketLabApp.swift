@@ -23,7 +23,9 @@ struct PocketLabApp: App {
                 }
                 .padding(.horizontal)
                 .background(.thinMaterial)
-                RootWebView()
+                if engine.readyForUI, let client = engine.client {
+                    RootWebView(client: client)
+                } else { Spacer() }
             }
             .task { engine.start() }
         }

@@ -1,4 +1,5 @@
 import { STOP_MESSAGE } from './runtime/worker-stop.mjs'
+import { modelPipe } from './runtime/native-model.mjs'
 import { relay } from './relay.mjs'
 import http from 'node:http'
 import { once } from 'node:events'
@@ -36,6 +37,9 @@ export async function supervise({
   const token = process.env.POCKETLAB_ENGINE_TOKEN
   delete process.env.POCKETLAB_ENGINE_TOKEN
   if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('Invalid engine token')
+  const descriptor = process.env.POCKETLAB_MODEL_FD
+  delete process.env.POCKETLAB_MODEL_FD
+  const models = descriptor && modelPipe(Number(descriptor))
   const expected = Buffer.from('Bearer ' + token)
   if (!directory || !path.isAbsolute(directory)) throw new Error('Missing absolute engine data directory')
   const files = controlFiles(directory)
@@ -93,13 +97,14 @@ export async function supervise({
     try {
       worker = createWorker({
         env, trackUnmanagedFds: false, execArgv: [...PRELOAD, '--expose-internals'],
-        workerData: { generation: id, workspaceRoot },
+        workerData: { generation: id, workspaceRoot, nativeModel:!!models },
       })
     } catch (error) {
       console.error('Worker start failed', error.code)
       schedule('crash', 0)
       return
     }
+    models?.attach(worker)
     const pending = new Map()
     const channels = new Set()
     function unavailable() {
@@ -166,6 +171,7 @@ export async function supervise({
   start()
   return async function close() {
     closed = true
+    models?.close()
     clearInterval(poll)
     clearTimeout(retry)
     current?.stop('shutdown')

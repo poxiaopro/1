@@ -55,12 +55,13 @@ function loadSnapshots(records){
  }
  return snapshots
 }
-export function normalizeWorkspace(raw,fallbackProject){
+export function normalizeWorkspace(raw,fallbackProject,lazy=false){
  const data=typeof raw==='string'&&raw?JSON.parse(raw):raw
  const readOnly=data?.schema>5
  const source=data?.projects??(!data&&fallbackProject?[fallbackProject]:null)
  if(!Array.isArray(source)||!source.length)throw Error('项目库读取失败，原数据未改动。')
  const projects=source.map(p=>{
+  if(lazy&&p?.id!==data?.active&&!p?.files)return {...p,versions:p.versions??[],chat:p.chat??[],published:loadSnapshots(p.published)}
   if(!p?.files||typeof p.files['index.html']!=='string')throw Error('项目缺少入口，原数据未改动。')
   const project={...p,files:{...p.files},versions:p.versions??[],chat:p.chat??[],published:loadSnapshots(p.published)}
   if(!validRelease(p.release))delete project.release

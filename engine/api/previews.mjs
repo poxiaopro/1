@@ -47,7 +47,7 @@ export async function freeze(root, parent, id, signal) {
 
 export class Previews {
   sessions = new Map()
-  constructor(ws) { this.ws = ws }
+  constructor(ws, terminals) { this.ws = ws; this.terminals = terminals }
   forget(id) {
     for (const [sid, state] of this.sessions) if (state.id === id) this.sessions.delete(sid)
   }
@@ -70,6 +70,14 @@ export class Previews {
     if (!previewId && ctx.method === 'POST') {
       const data = await ctx.json()
       const id = data.projectId ?? data.workspaceId
+      const {devPort} = data
+      let owner
+      if (devPort !== undefined) {
+        const task = [...this.terminals.sessions.values()].find(s => s.projectId === id && s.abort &&
+          !s.abort.signal.aborted && s.ports?.has(devPort))
+        check(data.mode === 'dev' && !data.snapshotId && Number.isInteger(devPort) && task, 403)
+        owner = { sid:task.sid, ports:task.ports, devPort }
+      }
       let snapshotId = data.snapshotId
       if (snapshotId !== undefined) key(snapshotId)
       if (!snapshotId && ['published','frozen','snapshot'].includes(data.mode)) {
@@ -77,13 +85,20 @@ export class Previews {
       }
       this.root(id, snapshotId)
       const previewId = randomUUID()
-      this.sessions.set(previewId, { id, snapshotId, entry: data.entry ?? 'index.html' })
-      return { previewId, snapshotId, url: '/v1/previews/' + previewId + '/' }
+      this.sessions.set(previewId, { id, owner, snapshotId, entry: data.entry ?? 'index.html' })
+      return { previewId, snapshotId, devPort, url: '/v1/previews/' + previewId + '/' }
     }
     const record = this.sessions.get(previewId)
     check(record, 404)
     if (ctx.method === 'DELETE' && !parts.length) return { ok: this.sessions.delete(previewId) }
     check(['GET','HEAD'].includes(ctx.method), 405)
+    if (record.owner) {
+      const {sid,ports,devPort} = record.owner
+      const task = this.terminals.sessions.get(sid)
+      check(ctx.method === 'HEAD' && !parts.join('/') && task?.ports === ports &&
+        task.abort && !task.abort.signal.aborted && ports.has(devPort), 403)
+      return ctx.head(204)
+    }
     const name = parts.join('/') || record.entry
     check(!name.split('/').some(part => part.startsWith('.')), 403)
     const type = types[path.extname(name).toLowerCase().slice(1)]

@@ -1,4 +1,5 @@
 export function settings({el,native,begin,setProfile,toast}){
+const ios=!!window.PocketLabNative
 let profiles=[],editing=null
 // Keep committed settings separate from the editable fields, including iOS AutoFill changes.
 let profile=null
@@ -74,13 +75,27 @@ async function commitSettings(resume){
  let key=el('key').value.trim()
  if(!key&&editing){
   if(new URL(address).origin!==new URL(editing.address).origin)return warn('key','服务商已更换，请为新地址输入密钥。')
-  key=editing.key
+  if(!ios)key=editing.key
  }
- if(!key)return warn('key','请填写 API Key。关闭应用后需要重新配置。')
+ if(!key&&!(ios&&editing))return warn('key','请填写 API Key。关闭应用后需要重新配置。')
  key=key.replace(/^Bearer\s+/i,'')
- if(!key||/^Bearer$/i.test(key)||/[^\x21-\x7e]/.test(key)||key.length>4096)
+ if((!key&&!(ios&&editing))||/^Bearer$/i.test(key)||/[^\x21-\x7e]/.test(key)||key.length>4096)
   return warn('key','密钥格式不正确，请检查空格、隐藏字符或长度。')
  const keep=el('remember').checked
+ if(ios){
+  el('save').disabled=true
+  try{
+   await native('storeProfile',{action:'save',name:el('nickname').value.trim()||model,address,model,keep,
+    ...(editing?{profileId:editing.profileId}:{}),...(key?{key}:{})})
+   await load()
+   el('key').value=''
+   el('settings').close()
+   toast(keep?'模型设置已存入本机钥匙串':'设置仅在本次打开期间有效')
+   if(resume)begin(false)
+  }catch{el('error').textContent='无法保存模型配置，请检查地址和密钥。'}
+  finally{el('save').disabled=false}
+  return
+ }
  const next={address,model,key,keep,name:el('nickname').value.trim()||model,id:editing?.id||String(Date.now())}
  let note=keep?'模型设置已存入本机钥匙串':'设置仅在本次打开期间有效'
  el('save').disabled=true
@@ -114,12 +129,22 @@ async function load(){
  try{
   const saved=await native('loadProfile')
   if(!saved)return
+  if(ios){
+   profiles=saved.profiles
+   profile=profiles.find(p=>p.profileId===saved.currentProfileId)||profiles[0]||null
+   setProfile(profile)
+   return
+  }
   const v=JSON.parse(saved)
   const valid=p=>p.key&&p.model&&endpoint(p.address)===p.address
   profiles=(v.list||[{...v,id:'legacy',name:v.model}]).filter(valid).map(p=>({...p,keep:true}))
   profile=profiles.find(p=>p.id===v.current)||profiles[0]||null
   setProfile(profile)
  }catch{toast('请重新配置模型',true)}
+}
+if(ios){
+ const update=async(action,p)=>{await native('storeProfile',{action,profileId:p.profileId});await load()}
+ return {edit:editSettings,load,target:targetName,all:()=>profiles,choose:p=>update('select',p),remove:p=>update('delete',p)}
 }
 return {edit:editSettings,load,target:targetName,all:()=>profiles,choose:p=>change(profiles,p),remove:p=>{
  const rest=profiles.filter(a=>a!==p)

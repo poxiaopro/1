@@ -45,7 +45,15 @@ targets:
           - Info.plist
           - PocketLab.entitlements
           - Resources
+          - MiniApps/Runtime
+          - MiniApps/SDK
       - path: PocketLab/Resources/WebUI
+        type: folder
+        buildPhase: resources
+      - path: PocketLab/MiniApps/Runtime
+        type: folder
+        buildPhase: resources
+      - path: PocketLab/MiniApps/SDK
         type: folder
         buildPhase: resources
       - path: build/nodejs-project

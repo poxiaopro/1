@@ -4,6 +4,7 @@ import {repositoryZip,agent,archive,importArchive,bundle,changes,validPath,valid
 import {editor} from './editor.js'
 import {settings} from './settings.js'
 const el=id=>document.getElementById(id)
+const ios=window.PocketLabNative
 const native=(op,data={})=>window.webkit.messageHandlers.studio.postMessage({op,...data})
 const text=e=>String(e?.message||e)
 const pretty=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})
@@ -87,6 +88,11 @@ function updateStatus(){
 }
 function storeWorkspace(nextDb){
  if(readOnlyReason)return Promise.reject(Error(readOnlyReason))
+ if(ios){
+  const copy=structuredClone(nextDb)
+  queue=queue.catch(()=>{}).then(()=>ios.save(copy))
+  return queue
+ }
  let value
  try{value=serializeWorkspace(nextDb)}catch(e){return Promise.reject(e)}
  queue=queue.catch(()=>{}).then(()=>native('storeWorkspace',{value}))
@@ -317,6 +323,7 @@ function renderChat(){
 }
 async function switchTo(target){
  await flush()
+ if(ios&&!target.files)target.files=await ios.readFiles(target.id)
  dismiss();proj=target;db.active=proj.id;path='index.html';lastChange=0
  el('prompt').value='';el('prompt').style.height='';el('working').hidden=true
  deskAlert('preview');deskAlert('export');tab('desk')
@@ -334,7 +341,7 @@ function projects(){
  const body=panel('本机项目')
  const list=element('div','','list')
  for(const p of [...db.projects].sort((a,b)=>b.updated-a.updated)){
-  list.append(item(p.name,Object.keys(p.files).length+' 个文件 · '+pretty(p.updated),()=>switchTo(p),p===proj))
+  list.append(item(p.name,(p.files?Object.keys(p.files).length+' 个文件 · ':'')+pretty(p.updated),()=>switchTo(p),p===proj))
  }
  const actions=element('div','','stack')
  actions.append(button('＋ 新建项目',newProject,'primary'),button('导入文件或项目 ZIP',()=>el('upload').click()),button('重命名当前项目',()=>askName('重命名',proj.name,async name=>{
@@ -350,7 +357,7 @@ function projects(){
   await switchTo(rest[0])
  }),'warn'))
  actions.hidden=!!readOnlyReason
- body.append(list,actions,element('p','PocketLab 0.4.0 · 本机项目　•　导出请点右上角保存'))
+ body.append(list,actions,element('p',ios?'PocketLab 1.0 · 本机工作区':'PocketLab 0.4.0 · 本机项目　•　导出请点右上角保存'))
 }
 function openCode(){
  cm?.destroy();lastChange=0
@@ -365,8 +372,9 @@ function openCode(){
   lastChange=now;proj.files[path]=content;changed()
  },!!readOnlyReason)
 }
-function tab(name){
+function tab(name,previewOptions){
  if(!proj||task||commandTask)return
+ if(ios&&active==='preview')ios.close()
  if(cm){cm.destroy();cm=null}
  if(frame){frame.remove();frame=null}
  for(const section of document.querySelectorAll('main>section'))section.hidden=section.id!==name
@@ -378,7 +386,7 @@ function tab(name){
  if(name==='mine')mine()
  if(name==='chat')renderChat()
  if(name==='files')openCode()
- if(name==='preview')preview()
+ if(name==='preview')preview(previewOptions)
  if(name==='versions')versions()
  updateStatus()
 }
@@ -484,6 +492,13 @@ function versions(){
 async function publish(){
  askName('发布快照',proj.name,async label=>{
   await flush()
+  if(ios){
+   const app=await ios.publish(proj,label)
+   const release=recordRelease(proj).release
+   await commitProject({release,miniappId:app.id,miniappTitle:app.name,miniappPublished:app.publishedAt})
+   dismiss();versions();toast('已发布 '+app.name)
+   return
+  }
   const {published,release}=createPublishedSnapshot(proj,label,db)
   await commitProject({published,release})
   dismiss();versions();toast('已发布 v'+release.version)
@@ -492,6 +507,10 @@ async function publish(){
 function publishedList(){
  const list=el('published')
  list.replaceChildren()
+ if(ios&&proj.miniappId){
+  list.append(item(proj.miniappTitle,pretty(proj.miniappPublished)+' · 打开独立发布版',
+   ()=>tab('preview',{miniappId:proj.miniappId})))
+ }
  for(const s of proj.published){
   list.append(item('v'+s.version+' · '+s.label,pretty(s.at)+' · '+Object.keys(s.files).length+' 个文件',()=>{
    const body=panel(s.label)
@@ -509,7 +528,7 @@ function publishedList(){
    }),'warn'))
   }))
  }
- if(!proj.published.length)list.append(element('p','还没有发布快照。最多可保留 5 个。'))
+ if(!proj.published.length&&!(ios&&proj.miniappId))list.append(element('p','还没有发布快照。最多可保留 5 个。'))
 }
 function defaultStem(){
  return proj.name.replace(/[\\/:]/g,'-').replace(/^\.+/,'').slice(0,32)+'-'+new Date().toISOString().slice(11,19).replaceAll(':','')
@@ -524,9 +543,14 @@ async function exportCopy(format,destination,name,repo=false){
    stem=''
    throw Error('请输入 1 到 60 个字符的文件名，不含斜线或冒号。')
   }
+  if(ios){
+   await flush()
+   outcome=await native('saveCopy',{projectId:base.id,stem,format})
+  }else{
   const html=repo?repositoryZip(files,base.repo):format==='zip'?archive(files):bundle(files)
   if(repo&&html.length>4000000)throw Error('仓库过大，请单独导出源码。')
   outcome=await native('saveCopy',{stem,html,destination,format})
+  }
   if(outcome!=='saved')return
  }catch(e){
   deskAlert('export','导出失败 · '+text(e),()=>stem?exportCopy(format,destination,name,repo):save())
@@ -539,7 +563,7 @@ async function exportCopy(format,destination,name,repo=false){
   if(active==='desk')dashboard()
   await persist()
  }
- toast(destination==='local'?'已保存到「我的 iPhone → PocketLab」':'已导出到文件')
+ toast(!ios&&destination==='local'?'已保存到「我的 iPhone → PocketLab」':'已导出到文件')
 }
 function save(){
  if(!proj||task||commandTask)return
@@ -553,9 +577,9 @@ function save(){
  draft.disabled=!!readOnlyReason
  stack.append(element('small','本机开发版'),draft,
   element('small','副本名称（自动添加扩展名）'),field,element('small','单文件网页 · 发布版'),
-  button('保存 HTML 到本机',()=>copy('html','local')),button('另存 HTML 到「文件」…',()=>copy('html','picker')),
+  ...(ios?[]:[button('保存 HTML 到本机',()=>copy('html','local'))]),button('另存 HTML 到「文件」…',()=>copy('html','picker')),
   element('small','项目源码 · ZIP'),
-  button('导出项目 ZIP 到「文件」…',()=>copy('zip','picker')),button('保存 ZIP 到本机',()=>copy('zip','local')))
+  button('导出项目 ZIP 到「文件」…',()=>copy('zip','picker')),...(ios?[]:[button('保存 ZIP 到本机',()=>copy('zip','local'))]))
  body.append(element('p','编辑会自动保存。HTML 合并本地样式和脚本，ZIP 包含项目内所有原始文件。两者均不包含模型设置和对话。'),stack)
 }
 // Stringified into an opaque-origin sandbox. No app globals are available to it.
@@ -594,11 +618,15 @@ window.addEventListener('message',e=>{
   deskAlert('preview','运行失败 · '+e.data.msg.slice(0,260),()=>tab('preview'))
  }
 })
-function preview(){
+function preview(options){
  frame?.remove();frame=null
  const root=el('view')
  root.replaceChildren();el('logs').replaceChildren();el('console').hidden=true;el('expression').value=''
  try{
+  if(ios){
+   el('repl').hidden=true
+   return ios.preview(proj.id,root,flush,options).catch(e=>deskAlert('preview','预览失败 · '+text(e),()=>tab('preview')))
+  }
   const output=bundle(proj.files)
   const preamble=`<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"><script>(${instrumentation.toString()})()<\/script>`
   frame=element('iframe')
@@ -639,14 +667,56 @@ function begin(){
  el('yes').textContent=plain?'明文发送':'继续'
  el('question').textContent=plain?'通过 HTTP 发送本次任务？':'发送给模型？'
  el('detail').textContent='将当前项目的全部文件、最近 6 条消息、选中技能和任务发送到 '+prefs.target(profile.address)+'，模型为 '+profile.model+'。最多 6 轮，可能产生费用。修改前会自动保存历史版本。'
- el('yes').onclick=()=>{el('check').close();run(prompt,profile,plain?profile.address:'').catch(report)}
+ const core=ios&&proj.mode==='core'
+ if(core)el('detail').textContent='使用 ZCode Core，模型为 '+profile.model+'，发送至 '+prefs.target(profile.address)+'。工具可读取项目，修改会直接写入本机。停止后已执行的写入仍会保留。'
+ el('yes').onclick=()=>{el('check').close();(core?runCore:run)(prompt,profile,plain?profile.address:'').catch(report)}
  el('check').showModal()
 }
-async function run(prompt,{address,model,key},confirmedHTTP){
+function approveTool(request,signal){
+ const body=panel('ZCode 请求使用 '+request.toolName),dialog=el('panel')
+ body.append(element('pre',JSON.stringify(request,null,2)))
+ return new Promise(resolve=>{
+  let decision='deny'
+  const abort=()=>dismiss()
+  signal.addEventListener('abort',abort,{once:true})
+  dialog.addEventListener('close',()=>{
+   signal.removeEventListener('abort',abort)
+   resolve(decision)
+  },{once:true})
+  body.append(button('拒绝',dismiss),button('仅允许这一次',()=>{decision='allow';dismiss()},'primary'))
+ })
+}
+async function runCore(prompt,{profileId},confirmedHTTP){
+ if(task||commandTask)return
+ task=new AbortController()
+ lock(true)
+ const bubble=element('div','','msg assistant')
+ el('working').textContent='ZCode 正在处理任务…'
+ el('feed').append(element('div',prompt,'msg user'),bubble)
+ el('start').hidden=true
+ try{
+  await flush()
+  activeThread()
+  checkpoint('ZCode · '+prompt.slice(0,32))
+  await persist()
+  const response=await ios.agent({project:proj,profileId,confirmedHTTP,prompt,signal:task.signal,
+   approve:approveTool,onText:text=>{bubble.append(document.createTextNode(text));followOutput()}})
+  formatted(response,bubble)
+  proj.chat=[...proj.chat,{role:'user',content:prompt},{role:'assistant',content:response}].slice(-60)
+  el('prompt').value=''
+  proj.chatTime=proj.updated=Date.now()
+ }catch(error){
+  bubble.textContent=task.signal.aborted?'已停止，已执行的写入会保留。':text(error)
+ }finally{
+  task=null;lock(false);updateStatus();updateAgent();chatActions()
+  await persist()
+ }
+}
+async function run(prompt,{address,model,key,profileId},confirmedHTTP){
  if(task||commandTask)return
  const requestId=String(++requestSequence),taskId=uid()
  task=new AbortController()
- task.signal.addEventListener('abort',()=>native('cancel',{requestId}).catch(report),{once:true})
+ if(!ios)task.signal.addEventListener('abort',()=>native('cancel',{requestId}).catch(report),{once:true})
  lock(true)
  const feed=el('feed')
  el('start').hidden=true
@@ -661,7 +731,7 @@ async function run(prompt,{address,model,key},confirmedHTTP){
   progress('准备项目',[])
   await flush()
   const transport=window.PocketLabTransport
-  const ask=typeof transport==='function'?transport:transport?.requestModel?.bind(transport)
+  const ask=ios?ios.model(taskId,profileId,confirmedHTTP,task.signal):typeof transport==='function'?transport:transport?.requestModel?.bind(transport)
   const output=await agent({project:proj,onEvent:live.event,stream:!!ask,mode:proj.mode,skill:db.skills.find(s=>s.id===proj.skill)?.body,prompt,model,signal:task.signal,progress,
     ask:ask||((body)=>native('ask',{requestId,key,address,confirmedHTTP,body}))})
   task.signal.throwIfAborted()
@@ -714,14 +784,14 @@ el('prompt').oninput=e=>{e.target.style.height='auto';e.target.style.height=Math
 async function boot(){
  lock(true);el('stop').hidden=true
  el('working').textContent='打开本机项目…'
- const raw=await native('loadWorkspace')
+ const raw=ios?await ios.load():await native('loadWorkspace')
  let fallback
  if(!raw){
   let old=''
   try{old=await native('read')}catch{toast('旧文件暂未导入，原文件仍在「文件」内。',true)}
   fallback=project(old?'原有网页':'我的项目',old||starter)
  }
- const normalized=normalizeWorkspace(raw,fallback)
+ const normalized=normalizeWorkspace(raw,fallback,!!ios)
  db=normalized.db;readOnlyReason=normalized.reason
  proj=db.projects.find(p=>p.id===db.active)
  if(!raw)await persist().catch(report)
@@ -735,7 +805,7 @@ async function boot(){
 }
 // Shared by all five workspaces. The project holds files, active messages and archived threads.
 const names={dark:'深色',light:'浅色',auto:'跟随系统'}
-const modes={agent:'智能修改',ask:'仅问答',plan:'先规划'}
+const modes={core:'ZCode Core',agent:'智能修改',ask:'仅问答',plan:'先规划'}
 const defaults=[
  {title:'移动端设计',body:'Design for iPhone first. Polish hierarchy, layout, contrast, typographic scale, loading and error states. Support touch, landscape and accessible interactions.'},
  {title:'代码审查',body:'Review the code critically. Prioritize correctness, edge cases, and regression risk. Cite the affected files and propose concrete tests.'},
@@ -787,12 +857,12 @@ function dashboard(){
  const keys=Object.keys(proj.files)
  const entries=Array.from(new Set([...(proj.recent||[]),...keys])).filter(k=>Object.hasOwn(proj.files,k))
  el('meta').textContent=keys.length+' 个文件 · '+sizeOf(Object.values(proj.files).join(''))
- el('branch').textContent=proj.repo?.HEAD?'main · 查看状态和提交':'初始化当前项目'
+ el('branch').textContent=ios?'工作区 Git · 查看状态和提交':proj.repo?.HEAD?'main · 查看状态和提交':'初始化当前项目'
  el('recent').replaceChildren(...entries.slice(0,3).map(k=>compactEntry(k,proj.files[k].split('\n').length+' 行  ·  '+sizeOf(proj.files[k]),()=>openPath(k),iconFor(k))))
  el('library').hidden=db.projects.length<1
  el('apps').replaceChildren(...[...db.projects].sort((a,b)=>b.updated-a.updated).map(p=>{
   const launch=button('',async()=>{if(p!==proj)await switchTo(p);tab('preview')},'launch')
-  const release=p.release?'发布 v'+p.release.version+' · '+(p.release.digest===fingerprint(p.files)?'已同步':'有改动'):'未发布'
+  const release=p.release?'发布 v'+p.release.version+' · '+(!p.files?'未加载':p.release.digest===fingerprint(p.files)?'已同步':'有改动'):'未发布'
   launch.append(element('span',Array.from(p.name)[0]),element('em','开发版'),element('b',p.name),element('small',release))
   return launch
  }))
@@ -845,7 +915,7 @@ function threads(){
  for(const t of allThreads())list.append(item(threadName(t),pretty(t.time)+' · '+t.chat.length+' 条消息',()=>chooseThread(t.id),t.id===proj.threadId))
  body.append(list,button('＋ 新建会话',()=>chooseThread(null),'primary'))
  if(proj.chat.length)body.append(button('清空当前会话',()=>confirmPanel('清空消息？','项目文件和其他会话不会改变。',()=>{
-  proj.chat=[];changed();dismiss();renderChat()
+  proj.chat=[];if(ios&&proj.coreSessions)delete proj.coreSessions[proj.threadId];changed();dismiss();renderChat()
  }),'warn'))
 }
 function updateAgent(){
@@ -952,7 +1022,7 @@ function providers(){
 }
 function setMode(){
  const body=panel('智能体模式'),list=element('div','','list')
- for(const [key,desc] of [['agent','允许调用工具，写入前可审阅'],['ask','只回答问题，不修改文件'],['plan','拆解步骤和验收标准，不修改文件']]){
+ for(const [key,desc] of [...(ios?[['core','本机 ZCode 引擎 · 逐项审批工具请求']]:[]),['agent','允许调用工具，写入前可审阅'],['ask','只回答问题，不修改文件'],['plan','拆解步骤和验收标准，不修改文件']]){
   list.append(item(modes[key],desc,()=>{proj.mode=key;changed();dismiss();updateAgent()},key===(proj.mode||'agent')))
  }
  body.append(list)
@@ -974,7 +1044,7 @@ function getTerm(){
 function showTerm(){
  const term=getTerm()
  const out=el('termOut')
- out.replaceChildren(element('div','PocketLab  /  本机终端','commandLine'),element('div','项目目录 /work  ·  输入 help 查看命令\n','dim'))
+ out.replaceChildren(element('div','PocketLab  /  本机终端','commandLine'),element('div',ios?'项目目录 /home/dsh/workspaces/'+proj.id:'项目目录 /work  ·  输入 help 查看命令\n','dim'))
  for(const [value,cls] of term.lines)out.append(element('div',value,cls))
  out.scrollTop=out.scrollHeight
  el('shellBranch').textContent=proj.repo?.HEAD?'main':'本地 Git'
@@ -984,11 +1054,12 @@ const helpText='本机 Bash 兼容环境 · 仅挂载当前项目\nls / tree / c
 function gitMenu(){
  const body=panel('本地 Git'),stack=element('div','','stack')
  const issue=cmd=>{dismiss();tab('shell');return runCommand(cmd)}
- if(proj.repo?.HEAD){
+ if(ios)stack.append(button('初始化仓库',()=>issue('git init'),'primary'))
+ if(ios||proj.repo?.HEAD){
   for(const [name,cmd] of [['查看状态','git status'],['查看改动','git diff'],['暂存全部','git add .'],['暂存差异','git diff --cached'],['提交记录','git log --oneline']])
    stack.append(button(name,()=>issue(cmd)))
   stack.append(button('提交已暂存文件',()=>askName('提交说明','',msg=>issue("git commit -m '"+msg.replaceAll("'","'\\''")+"'")),'primary'))
-  stack.append(button('导出含 Git 历史的 ZIP',()=>exportCopy('zip','picker','PocketLab-git-'+Date.now(),true)))
+  if(!ios)stack.append(button('导出含 Git 历史的 ZIP',()=>exportCopy('zip','picker','PocketLab-git-'+Date.now(),true)))
  }else stack.append(button('初始化仓库',()=>issue('git init'),'primary'))
  body.append(element('p','仅在当前项目使用 main 分支。Git 历史单独保存在本机，普通项目 ZIP 不含 .git。'),stack)
 }
@@ -1000,7 +1071,7 @@ async function runCommand(cmd){
  el('cmd').value=''
  if(cmd==='clear'){term.lines=[];showTerm();return}
  term.lines.push([term.cwd+'  ❯ '+cmd,'commandLine'])
- if(cmd==='help'){term.lines.push([helpText]);showTerm();return}
+ if(cmd==='help'){term.lines.push([ios?'本机工作区 · ShellPool · Node 24 · Git。命令直接修改工作区。':helpText]);showTerm();return}
  showTerm()
  commandTask=new AbortController()
  let warning
@@ -1010,6 +1081,11 @@ async function runCommand(cmd){
  try{
   await flush()
   commandTask.signal.throwIfAborted()
+  if(ios){
+   await ios.run(cmd,proj,term,commandTask.signal,showTerm)
+   updateStatus()
+   return
+  }
   const result=await execute(cmd,proj,term.cwd,commandTask.signal)
   commandTask.signal.throwIfAborted()
   if(result.stdout)term.lines.push([result.stdout.trimEnd()])
@@ -1029,7 +1105,7 @@ async function runCommand(cmd){
    }else term.cwd=result.cwd
   }else term.lines.push(['退出码 '+result.code+' · 命令失败，项目改动已放弃。','warn'])
  }catch(e){
-  warning=[commandTask.signal.aborted?'已停止，文件保持不变。':text(e),'warn']
+  warning=[commandTask.signal.aborted?(ios?'已停止，已执行的写入会保留。':'已停止，文件保持不变。'):text(e),'warn']
   term.lines.push(warning)
  }
  finally{

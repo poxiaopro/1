@@ -5,7 +5,7 @@ import * as icons from 'lucide'
 const dir='../dist/device'
 mkdirSync(dir,{recursive:true})
 const worker=await build({entryPoints:['shell.js'],bundle:true,format:'iife',platform:'browser',target:'safari17',minify:true,metafile:true,alias:{'node:zlib':'./zlib.js'},write:false})
-const result=await build({entryPoints:['studio.js'],bundle:true,platform:'browser',target:'safari17',minify:true,metafile:true,alias:{'@zcode/contracts':resolve('../legacy/Engine/contracts.js')},outfile:dir+'/workspace.js',define:{SHELL_CODE:JSON.stringify(worker.outputFiles[0].text),SAMPLE:JSON.stringify(readFileSync('../App/Orbit.html','utf8'))}})
+const result=await build({entryPoints:[process.argv.includes('--ios')?'ios-studio.js':'studio.js'],bundle:true,platform:'browser',target:'safari17',minify:true,metafile:true,alias:{'@zcode/contracts':resolve('../legacy/Engine/contracts.js')},outfile:dir+'/workspace.js',define:{SHELL_CODE:JSON.stringify(worker.outputFiles[0].text),SAMPLE:JSON.stringify(readFileSync('../App/Orbit.html','utf8'))}})
 function svg([tag,attrs,children=[]]){
  return '<'+tag+' '+Object.entries(attrs).filter(([k])=>k!=='key').map(([k,v])=>k+'="'+v+'"').join(' ')+'>'+children.map(svg).join('')+'</'+tag+'>'
 }

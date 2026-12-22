@@ -1,6 +1,7 @@
 // PocketLab shell host commands, adapted from Fish Pocket.
 import { scoped } from '../api/policy.mjs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { decodeBytesToUtf8, defineCommand } from 'just-bash';
 import { BUILTINS, LOCAL_COMMANDS, createShell, normalizeWritable, writableKey } from './shell-core.mjs';
 import { NODE_CLIS, readToEnd, parseNodeArgv, startNodeWorker } from './node-worker.mjs';
@@ -22,17 +23,26 @@ async function runNode(parsed, args, ctx, writable) {
   if (parsed.version) return { stdout: `${process.version}\n`, stderr: '', exitCode: 0 };
   // `node` with neither a script nor -e runs its stdin.
   if (parsed.script === undefined && parsed.code === undefined) parsed.code = input;
-  const child = startNodeWorker({ ...parsed, cwd, writable, env: ctx.exportedEnv ?? Object.fromEntries(ctx.env), stdin: true });
+  const child = startNodeWorker({ ...parsed, onListener: ctx.onListener, cwd, writable, env: ctx.exportedEnv ?? Object.fromEntries(ctx.env), stdin: true });
   child.stdin.end(parsed.code === input ? '' : input);
   const stop = () => child.worker.terminate();
   const limit = 2 << 20;
   let truncated = false;
   function collect(stream) {
     let buffer;
+    const decoder = ctx.onOutput && new StringDecoder('utf8');
+    const type = stream === child.stdout ? 'stdout' : 'stderr';
     let size = 0;
     stream.on('data', chunk => {
       if (truncated) return;
       const take = Math.min(chunk.length, limit - size);
+      if (decoder) {
+        const text = decoder.write(chunk.subarray(0,take));
+        if (text) ctx.onOutput(type, text);
+        size += take;
+        if (take < chunk.length) { truncated = true; void stop(); }
+        return;
+      }
       if (!buffer || buffer.length < size + take) {
         const next = Buffer.allocUnsafe(Math.min(limit, Math.max(size + take, buffer ? 2 * buffer.length : 4096)));
         buffer?.copy(next, 0, 0, size);
@@ -42,7 +52,7 @@ async function runNode(parsed, args, ctx, writable) {
       size += take;
       if (take < chunk.length) { truncated = true; void stop(); }
     });
-    return () => buffer?.toString('utf8', 0, size) ?? '';
+    return () => decoder ? decoder.end() : buffer?.toString('utf8', 0, size) ?? '';
   }
   const stdout = collect(child.stdout), stderr = collect(child.stderr);
   ctx.signal?.addEventListener('abort', stop, { once: true });

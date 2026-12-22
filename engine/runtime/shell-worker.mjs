@@ -61,11 +61,32 @@ function interpreter(writable) {
   return bash;
 }
 
-async function run({ id, script, options, writable }) {
+// just-bash accumulates a script's result. Only split independent, literal
+// read-only statements. Preserve one execution scope for substitutions, pipes,
+// assignments, compound commands and any other stateful shell syntax.
+async function execute(bash, script, options, stream, id) {
+  const parts = stream ? script.trim().split(/[;\n]/).map(s => s.trim()) : [];
+  const simple = /^(?:echo|printf|pwd|sleep|ls|cat)(?:[ \t]+(?:[a-zA-Z0-9_./%:+-]+|'[^']*'|"[^"$\x60\\]*"))*(?:[ \t]+(?:1?>&2|2>&1))?$/;
+  if (parts.length < 2 || parts.length > 32 || !parts.every(line => simple.test(line))) {
+    return bash.exec(script,options);
+  }
+  let result, bytes = 0;
+  for (const line of parts) {
+    if (options.signal.aborted) return {stdout:'',stderr:'',exitCode:124};
+    result = await bash.exec(line,options);
+    const {stdout,stderr} = result;
+    bytes += Buffer.byteLength(stdout) + Buffer.byteLength(stderr);
+    if (bytes > 4 << 20) return {stdout:'',stderr:'output limit reached\n',exitCode:1};
+    if (stdout || stderr) post({output:{id,stdout,stderr}});
+  }
+  return {...result,stdout:'',stderr:''};
+}
+
+async function run({ id, script, options, writable, stream }) {
   const abort = new AbortController();
   runs.set(id, abort);
   try {
-    const result = await interpreter(writable).exec(script, { ...options, signal: abort.signal });
+    const result = await execute(interpreter(writable), script, { ...options, signal: abort.signal }, stream, id);
     const { stdout, stderr, exitCode, env } = result;
     post({ done: { id, result: { stdout, stderr, exitCode, env }, heapMB: heapMB() } });
   } catch (error) {

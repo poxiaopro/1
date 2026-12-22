@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const dest = join(root, 'ios/PocketLab/Resources/WebUI')
-execFileSync(process.execPath, ['ui-build.mjs'], { cwd: join(root, 'Device'), stdio: 'inherit' })
+execFileSync(process.execPath, ['ui-build.mjs','--ios'], { cwd: join(root, 'Device'), stdio: 'inherit' })
 rmSync(dest, { recursive: true, force: true })
 mkdirSync(dest, { recursive: true })
 // studio.html inlines the JS, CSS, icons and terminal Worker.

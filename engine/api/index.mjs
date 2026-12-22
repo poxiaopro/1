@@ -12,7 +12,7 @@ export function createAPI(home, pool) {
   delete process.env.ZCODE_CREDENTIAL_SECRET_FILE
   const ws = new Workspaces(home)
   const terminals = new Terminals(ws, pool, credentialFile)
-  const previews = new Previews(ws)
+  const previews = new Previews(ws, terminals)
   let host
   let deleting = false, writers = 0
   async function route(ctx) {

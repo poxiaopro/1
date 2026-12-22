@@ -383,6 +383,25 @@ function release(reason) {
 // Options Node refuses to start with: node-worker.mjs has said which on stderr, and this is Node's exit code for it.
 if (workerData.refused) process.exit(9);
 
+function trackListeners(channel) {
+  delete workerData.registry;
+  const send = channel.postMessage.bind(channel);
+  channel.unref();
+  const { listen, address } = net.Server.prototype;
+  const once = net.Server.prototype.once;
+  net.Server.prototype.listen = function (...args) {
+    const result = listen.apply(this, args);
+    once.call(this, 'listening', () => {
+      const bound = address.call(this);
+      if (bound?.address !== '127.0.0.1' || bound.family !== 'IPv4') return;
+      const port = bound.port;
+      send({ port, listening: true });
+      once.call(this, 'close', () => send({ port, listening: false }));
+    });
+    return result;
+  };
+}
+if (workerData.registry) trackListeners(workerData.registry);
 emulateCwd(workerData.cwd, workerData.writable, workerData.cliRoot);
 // The script takes the place of this file in process.argv. The code of `-e` is
 // no file: its arguments follow the executable.

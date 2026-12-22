@@ -2,17 +2,20 @@ import CryptoKit
 import Foundation
 import Combine
 import Security
+#if !POCKETLAB_HOST_TEST
 import NodeMobile
+#endif
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
 }
 
+#if !POCKETLAB_HOST_TEST
 @MainActor
 final class NodeEngine: ObservableObject {
     static let shared = NodeEngine()
@@ -24,12 +27,6 @@ final class NodeEngine: ObservableObject {
         let startedAt: Int64
     }
 
-    private struct Health: Decodable {
-        let ok, jitless, dshRootReady, dshGitReady: Bool
-        let nodeVersion, workspaceRoot: String
-        let port, generation: Int
-    }
-
     @Published private(set) var status = "正在启动本地引擎…"
     @Published private(set) var healthy = false
     @Published private(set) var canRestart = false
@@ -39,7 +36,9 @@ final class NodeEngine: ObservableObject {
     private var generation = 0
     private var waitingForNewerThan = 0
     private var waitingSince = Date()
-    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    private(set) var client: EngineControlClient?
+    private let watchdog = MemoryWatchdog()
+    @Published private(set) var readyForUI = false
 
     func start() {
         guard !started else { return }
@@ -53,12 +52,15 @@ final class NodeEngine: ObservableObject {
         do {
             try EnginePaths.install()
             try EngineCredential.install()
+            try AgentModelPipe.shared.install()
         } catch {
             status = "无法准备本地工作区"
             return
         }
         // Foundation keeps its real HOME and TMPDIR. The Worker gets the virtual pair.
-        guard setenv("DSH_IOS_HOME", EnginePaths.home, 1) == 0,
+        guard setenv("ZCODE_RUNTIME_PLATFORM", "ios", 1) == 0,
+              setenv("ZCODE_DATA_BASE_DIR", EnginePaths.home + "/.zcode", 1) == 0,
+              setenv("DSH_IOS_HOME", EnginePaths.home, 1) == 0,
               setenv("DSH_IOS_DATA", EnginePaths.shared, 1) == 0,
               setenv("ZCODE_CREDENTIAL_SECRET_FILE", EngineCredential.file, 1) == 0,
               setenv("POCKETLAB_ENGINE_TOKEN", token, 1) == 0 else {
@@ -81,14 +83,16 @@ final class NodeEngine: ObservableObject {
         thread.stackSize = 16 * 1024 * 1024
         thread.start()
         waitingSince = Date()
+        Task { try? await KeychainProfiles.shared.prepare() }
         Task { await poll(token: token) }
     }
 
-    func restart() {
-        guard canRestart else { return }
+    func restart() { restart(reason: "manual") }
+
+    private func restart(reason: String) {
+        guard generation > 0, !exited, waitingForNewerThan < generation else { return }
         do {
-            let data = try JSONEncoder().encode(["action": "restart"])
-            try data.write(to: EnginePaths.recovery, options: .atomic)
+            try watchdog.request(generation: generation, reason: reason)
             waitingForNewerThan = generation
             waitingSince = Date()
             healthy = false
@@ -97,7 +101,7 @@ final class NodeEngine: ObservableObject {
         } catch { status = "重启请求写入失败" }
     }
 
-    private func probe(token: String) async throws -> Health? {
+    private func probe(token: String) async throws -> EngineHealth? {
         let decoder = JSONDecoder()
         if pinnedPort == nil {
             let listener = try decoder.decode(Listener.self, from: Data(contentsOf: EnginePaths.state))
@@ -107,13 +111,11 @@ final class NodeEngine: ObservableObject {
                       using: SymmetricKey(data: Data(token.utf8))) else { return nil }
             pinnedPort = listener.port
         }
-        guard let port = pinnedPort,
-              let url = URL(string: "http://127.0.0.1:\(port)/v1/engine/health") else { return nil }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        let result = try decoder.decode(Health.self, from: data)
+        guard let port = pinnedPort else { return nil }
+        if client == nil {
+            client = EngineControlClient(pinnedPort: port, authorization: "Bearer " + token)
+        }
+        guard let result = try await client?.health() else { return nil }
         guard result.ok, result.port == port, result.generation > waitingForNewerThan, result.generation >= generation,
               result.workspaceRoot == EnginePaths.workspaces else { return nil }
         return result
@@ -135,13 +137,24 @@ final class NodeEngine: ObservableObject {
                 status = "Node \(result.nodeVersion) · #\(generation) · \(state)"
                 waitingSince = Date()
                 canRestart = true
+                if !readyForUI, let client {
+                    do {
+                        if FileManager.default.fileExists(atPath: EnginePaths.legacy.path) {
+                            _ = try await client.migrateLegacy()
+                        }
+                        readyForUI = true
+                    } catch { status = "旧项目迁移失败，已保留原件，正在重试…" }
+                }
             } else if Date().timeIntervalSince(waitingSince) >= 20 {
                 healthy = false
                 status = "引擎响应超时"
-                canRestart = true
+                canRestart = generation > waitingForNewerThan
             } else if healthy {
                 healthy = false
                 status = "正在重新连接…"
+            }
+            if generation > waitingForNewerThan, let reason = watchdog.sample(connected: result != nil) {
+                restart(reason: reason)
             }
             try? await Task.sleep(for: .milliseconds(result == nil ? 250 : 2000))
         }
@@ -165,3 +178,4 @@ final class NodeEngine: ObservableObject {
         }
     }
 }
+#endif

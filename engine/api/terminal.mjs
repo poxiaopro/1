@@ -78,11 +78,26 @@ export class Terminals {
     const root = this.workspaces.resolve(session.projectId)
     const cwd = safe(root, path.relative(root, session.cwd), true)
     session.abort = new AbortController()
+    const ports = session.ports = new Set()
     const stop = AbortSignal.any([signal, session.abort.signal])
     try {
       if (ctx.format !== 'json') await ctx.event({ type: 'started', sid })
+      // Direct Node output can bypass the shell accumulator. Never mirror
+      // intermediate pipeline data, substitutions or redirected descriptors.
+      const direct = /^(?:node|pnpm)(?:[ \t]+(?:'[^']*'|"[^"$\x60\\]*"|[a-zA-Z0-9_./=:+-]+))*[ \t]*$/.test(command.trim())
+      const output = ctx.format === 'json' ? undefined : (type,text) => {
+        if (!stop.aborted) ctx.event({type,text}).catch(() => {
+          if (session.ports === ports) session.abort?.abort()
+        })
+      }
+      const onListener = (port, listening) => {
+        if (listening && session.ports === ports && !stop.aborted) {
+          ports.add(port)
+          if (ctx.format !== 'json') ctx.event({type:'listening',port}).catch(() => {})
+        } else ports.delete(port)
+      }
       const { stdout, stderr, exitCode, env } = await this.pool.exec([root], command, {
-        cwd, env: stringEnv(session.env), replaceEnv: true, rawScript: true, signal: stop,
+        cwd, onOutput:direct ? output : undefined, onStatement:output, onListener, env: stringEnv(session.env), replaceEnv: true, rawScript: true, signal: stop,
       })
       if (env?.PWD && !stop.aborted) {
         session.cwd = safe(root, path.relative(root, env.PWD), true)
@@ -94,6 +109,6 @@ export class Terminals {
       if (stdout) await ctx.event({ type: 'stdout', text: stdout })
       if (stderr) await ctx.event({ type: 'stderr', text: stderr })
       await ctx.event({ type: 'exit', ...result })
-    } finally { session.abort = null }
+    } finally { session.abort = null; session.ports = null }
   }
 }

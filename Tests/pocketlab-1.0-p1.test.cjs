@@ -46,7 +46,7 @@ test('P1 XcodeGen has two targets, ordered framework linkage and arm64 unsigned 
     ['../vendor/libgit2/Libgit2.xcframework',false],
   ])
   assert.deepEqual(PocketLab.sources.filter(s => s.type === 'folder').map(s => s.path),
-    ['PocketLab/Resources/WebUI', 'build/nodejs-project'])
+    ['PocketLab/Resources/WebUI', 'PocketLab/MiniApps/Runtime', 'PocketLab/MiniApps/SDK', 'build/nodejs-project'])
   assert.equal(read(app + '/PocketLab-Bridging-Header.h').trim(), '#include "root.h"')
 })
 

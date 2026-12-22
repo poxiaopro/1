@@ -3,6 +3,7 @@ import { installWorkerDefaults } from './runtime/worker-defaults.mjs'
 import { installChildProcess } from './runtime/child-process.mjs'
 import { installRedirects } from './runtime/module-redirects.mjs'
 import { useShellWorkers } from './runtime/shell-pool.mjs'
+import { installNativeModel } from './runtime/native-model.mjs'
 import { createAPI } from './api/index.mjs'
 import { dispatch } from './api/transport.mjs'
 import { parentPort, workerData } from 'node:worker_threads'
@@ -23,7 +24,7 @@ function boot({ workspaceRoot }) {
   installSegmenter()
   installTextDecoder()
   process.env.ZCODE_RUNTIME_PLATFORM = 'ios'
-  process.env.ZCODE_DATA_BASE_DIR = process.env.HOME
+  process.env.ZCODE_DATA_BASE_DIR = process.env.HOME + '/.zcode'
   process.env.ZCODE_MODEL_TELEMETRY_ENABLED = 'false'
   installWorkerDefaults()
   installChildProcess()
@@ -36,6 +37,7 @@ function boot({ workspaceRoot }) {
   const jitless = process.execArgv.includes('--jitless') ||
     String(process.config.variables.node_v8_options).includes('--jitless') ||
     Number(process.config.variables.v8_enable_lite_mode) === 1
+  if (workerData.nativeModel) installNativeModel(parentPort)
   const api = createAPI(process.env.HOME, useShellWorkers())
   parentPort.on('message', message => {
     if (message?.type === STOP_MESSAGE) {
