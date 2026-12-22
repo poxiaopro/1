@@ -44,12 +44,16 @@ slices=(
   "ios-arm64-simulator iphonesimulator iOS"
   "macos macosx Darwin"
 )
+host_arch="$(uname -m)"
 for entry in "${slices[@]}"; do
   read -r slice sysroot system <<<"$entry"
   build="$dir/build/$slice"
   deployment=$([ "$system" = iOS ] && echo 17.0 || echo 13.0)
+  # iOS slices stay arm64; the macOS host slice follows the host CPU so the
+  # host addon/tests also work on Intel runners (macos-26-intel).
+  arch=$([ "$system" = Darwin ] && echo "$host_arch" || echo arm64)
   cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_NAME="$system" -DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_NAME="$system" -DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$deployment" -DCMAKE_INSTALL_PREFIX="$dir/$slice" \
     -DCMAKE_C_FLAGS="-include \"$rename\" -fmacro-prefix-map=\"$src=libgit2\"" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF -DBUILD_CLI=OFF -DBUILD_EXAMPLES=OFF \
